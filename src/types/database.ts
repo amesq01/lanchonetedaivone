@@ -131,7 +131,7 @@ export interface Database {
           numero: number;
           comanda_id: string | null;
           origem: 'presencial' | 'viagem' | 'online';
-          status: 'aguardando_aceite' | 'novo_pedido' | 'em_preparacao' | 'finalizado' | 'cancelado';
+          status: 'aguardando_pagamento' | 'aguardando_aceite' | 'novo_pedido' | 'em_preparacao' | 'finalizado' | 'cancelado';
           lancado_pelo_admin: boolean;
           cliente_nome: string | null;
           cliente_whatsapp: string | null;
@@ -151,6 +151,9 @@ export interface Database {
           imprimido_entrega_em: string | null;
           aceito_em: string | null;
           pedido_pago: boolean;
+          infinitepay_slug: string | null;
+          infinitepay_transaction_nsu: string | null;
+          infinitepay_checkout_url: string | null;
           created_at: string;
           updated_at: string;
         };

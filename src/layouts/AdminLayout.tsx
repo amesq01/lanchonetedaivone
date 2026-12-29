@@ -64,7 +64,7 @@ export default function AdminLayout() {
   const [agendaAbertura, setAgendaAbertura] = useState<{ dias: number[]; horario: string }>({ dias: [1, 2, 3, 4, 5, 6], horario: '08:00' });
   const [agendaSaving, setAgendaSaving] = useState(false);
   const [diasSelectAberto, setDiasSelectAberto] = useState(false);
-  const FORMAS_PAGAMENTO = ['PIX', 'Crédito', 'Débito', 'Dinheiro'];
+  const FORMAS_PAGAMENTO = ['PAGAR AGORA', 'PIX', 'Crédito', 'Débito', 'Dinheiro'];
   const [formasPagamento, setFormasPagamento] = useState<Set<string>>(new Set(FORMAS_PAGAMENTO));
   const [formasPagamentoSaving, setFormasPagamentoSaving] = useState(false);
   const [formasPagamentoSelectAberto, setFormasPagamentoSelectAberto] = useState(false);
@@ -410,7 +410,7 @@ export default function AdminLayout() {
                     onClick={() => setFormasPagamentoSelectAberto((v) => !v)}
                     className="w-full flex items-center justify-between rounded border border-stone-300 bg-white px-2 py-1.5 text-left text-sm text-stone-700"
                   >
-                    <span className="truncate">{formasPagamento.size === 4 ? 'Todas' : formasPagamento.size === 0 ? 'Nenhuma' : [...formasPagamento].join(', ')}</span>
+                    <span className="truncate">{formasPagamento.size === FORMAS_PAGAMENTO.length ? 'Todas' : formasPagamento.size === 0 ? 'Nenhuma' : [...formasPagamento].join(', ')}</span>
                     <ChevronDown className={`h-4 w-4 flex-shrink-0 text-stone-500 transition-transform ${formasPagamentoSelectAberto ? 'rotate-180' : ''}`} />
                   </button>
                   {formasPagamentoSelectAberto && (

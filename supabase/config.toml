@@ -1,3 +1,13 @@
 # Evita "Invalid JWT" no gateway; a função valida o JWT internamente com auth.getUser(token)
 [functions.create-atendente]
 verify_jwt = false
+
+# Loja online (cliente anônimo) e webhook da InfinitePay
+[functions.checkout-infinitepay]
+verify_jwt = false
+
+[functions.infinitepay-webhook]
+verify_jwt = false
+
+[functions.confirm-infinitepay]
+verify_jwt = false

@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS pedidos (
   numero INT NOT NULL,
   comanda_id UUID REFERENCES comandas(id) ON DELETE SET NULL,
   origem TEXT NOT NULL CHECK (origem IN ('presencial', 'viagem', 'online')),
-  status TEXT NOT NULL DEFAULT 'novo_pedido' CHECK (status IN ('aguardando_aceite', 'novo_pedido', 'em_preparacao', 'finalizado', 'cancelado')),
+  status TEXT NOT NULL DEFAULT 'novo_pedido' CHECK (status IN ('aguardando_pagamento', 'aguardando_aceite', 'novo_pedido', 'em_preparacao', 'finalizado', 'cancelado')),
   cliente_nome TEXT,
   cliente_whatsapp TEXT,
   cliente_endereco TEXT,
@@ -107,6 +107,9 @@ CREATE TABLE IF NOT EXISTS pedidos (
   ponto_referencia TEXT,
   imprimido_entrega_em TIMESTAMPTZ,
   aceito_em TIMESTAMPTZ,
+  infinitepay_slug TEXT,
+  infinitepay_transaction_nsu TEXT,
+  infinitepay_checkout_url TEXT,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Copy, X } from 'lucide-react';
-import { fetchPedidosOnlineData, acceptPedidoOnline, setImprimidoEntregaPedido, encerrarPedidoOnline, getTotalAPagarPedido, getTotalPedidoById, getCuponsAtivos, updatePedidoStatus, updatePedidoItens, getProdutos, getMesasFechadasParaTransferencia, getComandaByMesa, openComanda, movePedidosParaOutraComanda, applyDescontoPedidoOnline, clearDescontoPedidoOnline, updatePedidoOnlineCliente, setPedidoOnlinePedidoPago } from '../../lib/api';
+import { fetchPedidosOnlineData, acceptPedidoOnline, confirmarPagamentoManualEAceitarPedidoOnline, setImprimidoEntregaPedido, encerrarPedidoOnline, getTotalAPagarPedido, getTotalPedidoById, getCuponsAtivos, updatePedidoStatus, updatePedidoItens, getProdutos, getMesasFechadasParaTransferencia, getComandaByMesa, openComanda, movePedidosParaOutraComanda, applyDescontoPedidoOnline, clearDescontoPedidoOnline, updatePedidoOnlineCliente, setPedidoOnlinePedidoPago } from '../../lib/api';
 import type { FraçãoPagamento } from '../../lib/api';
 import { printPedido, printContaViagem } from '../../lib/printPdf';
 import { useAuth } from '../../contexts/AuthContext';
@@ -34,6 +34,7 @@ export default function AdminPedidosOnline() {
     staleTime: 60 * 1000,
   });
   const pendentes = data?.pendentes ?? [];
+  const aguardandoPagamento = data?.aguardandoPagamento ?? [];
   const todos = data?.todos ?? [];
   const encerradosHoje = data?.encerradosHoje ?? [];
   const loading = isLoading;
@@ -42,6 +43,7 @@ export default function AdminPedidosOnline() {
   const [motivoCancelamento, setMotivoCancelamento] = useState('');
   const [confirmarEdicaoAvancada, setConfirmarEdicaoAvancada] = useState<any | null>(null);
   const [confirmarAceitar, setConfirmarAceitar] = useState<any | null>(null);
+  const [confirmarPagamentoAceitar, setConfirmarPagamentoAceitar] = useState<any | null>(null);
   const [confirmarPedidoPago, setConfirmarPedidoPago] = useState<any | null>(null);
   const { data: produtos = [] } = useQuery({
     queryKey: queryKeys.produtos(true),
@@ -107,7 +109,7 @@ export default function AdminPedidosOnline() {
   const contaZeradaOnline = totalEncerramento < 0.01;
   const podeConfirmarEncerrar = popupEncerrar && (contaZeradaOnline || (fracoesEncerrar.length > 0 && totalPagoEncerrar >= totalEncerramento - 0.01));
 
-  const STATUS_EDITAVEL = ['novo_pedido', 'aguardando_aceite'];
+  const STATUS_EDITAVEL = ['novo_pedido', 'aguardando_aceite', 'aguardando_pagamento'];
   const pedidoPodeEditarSemConfirmacao = (p: any) => STATUS_EDITAVEL.includes(p.status);
   const abrirEdicao = (p: any) => {
     setCarrinhoEdicao((p.pedido_itens ?? []).filter((i: any) => i.produtos).map((i: any) => ({ produto: i.produtos, quantidade: i.quantidade, observacao: i.observacao ?? '' })));
@@ -145,6 +147,10 @@ export default function AdminPedidosOnline() {
 
   const mutationAceitar = useMutation({
     mutationFn: (pedidoId: string) => acceptPedidoOnline(pedidoId),
+    onSuccess: invalidatePedidosOnline,
+  });
+  const mutationPagamentoAceitar = useMutation({
+    mutationFn: (pedidoId: string) => confirmarPagamentoManualEAceitarPedidoOnline(pedidoId),
     onSuccess: invalidatePedidosOnline,
   });
   const mutationEncerrar = useMutation({
@@ -408,6 +414,7 @@ export default function AdminPedidosOnline() {
   const filtradosEdicao = sEdicao ? produtos.filter((p) => (p.codigo?.toLowerCase().includes(sEdicao) || (p.nome ?? '').toLowerCase().includes(sEdicao) || (p.descricao ?? '').toLowerCase().includes(sEdicao))) : [];
 
   const statusLabel: Record<string, string> = {
+    aguardando_pagamento: 'Aguardando pagamento',
     novo_pedido: 'Novo (cozinha)',
     em_preparacao: 'Em preparação',
     finalizado: 'Pronto para entrega',
@@ -424,7 +431,7 @@ export default function AdminPedidosOnline() {
     return Math.max(0, subtotal - desconto + taxa);
   }
 
-  const pedidosOnline = [...pendentes, ...todos, ...encerradosHoje];
+  const pedidosOnline = [...aguardandoPagamento, ...pendentes, ...todos, ...encerradosHoje];
 
   const descricaoPagamento = (p: any) => {
     let pag = p.forma_pagamento ?? '-';
@@ -485,8 +492,9 @@ export default function AdminPedidosOnline() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
         {[
+          { titulo: 'Aguardando pagamento', statuses: ['aguardando_pagamento'], cor: 'violet' },
           { titulo: 'Aguardando aceite', statuses: ['aguardando_aceite'], cor: 'stone' },
           { titulo: 'Pedidos aceitos', statuses: ['novo_pedido'], cor: 'blue' },
           { titulo: 'Em preparação', statuses: ['em_preparacao'], cor: 'amber' },
@@ -503,13 +511,15 @@ export default function AdminPedidosOnline() {
             return numero.includes(s) || nome.includes(s) || (sDigitos && whatsapp.includes(sDigitos)) || (p.cliente_whatsapp || '').toLowerCase().includes(s);
           });
           return (
-            <div key={col.titulo} className={`rounded-xl border-2 min-h-[160px] flex flex-col overflow-hidden ${col.cor === 'stone' ? 'border-stone-200 bg-stone-50/30' : col.cor === 'blue' ? 'border-blue-200 bg-blue-50/30' : col.cor === 'amber' ? 'border-amber-200 bg-amber-50/30' : 'border-green-200 bg-green-50/30'}`}>
-              <div className={`px-3 py-2 font-semibold text-sm border-b ${col.cor === 'stone' ? 'border-stone-200 text-stone-700' : col.cor === 'blue' ? 'border-blue-200 text-blue-800' : col.cor === 'amber' ? 'border-amber-200 text-amber-800' : 'border-green-200 text-green-800'}`}>
+            <div key={col.titulo} className={`rounded-xl border-2 min-h-[160px] flex flex-col overflow-hidden ${col.cor === 'violet' ? 'border-violet-200 bg-violet-50/30' : col.cor === 'stone' ? 'border-stone-200 bg-stone-50/30' : col.cor === 'blue' ? 'border-blue-200 bg-blue-50/30' : col.cor === 'amber' ? 'border-amber-200 bg-amber-50/30' : 'border-green-200 bg-green-50/30'}`}>
+              <div className={`px-3 py-2 font-semibold text-sm border-b ${col.cor === 'violet' ? 'border-violet-200 text-violet-800' : col.cor === 'stone' ? 'border-stone-200 text-stone-700' : col.cor === 'blue' ? 'border-blue-200 text-blue-800' : col.cor === 'amber' ? 'border-amber-200 text-amber-800' : 'border-green-200 text-green-800'}`}>
                 {col.titulo} ({colPedidos.length})
               </div>
               <div className="flex-1 p-2 space-y-3 overflow-y-auto max-h-[60vh]">
                 {colPedidos.map((p) => {
                   const isAguardando = p.status === 'aguardando_aceite';
+                  const isAguardandoPagamento = p.status === 'aguardando_pagamento';
+                  const destacarContato = isAguardando || isAguardandoPagamento;
                   const isFinalizado = p.status === 'finalizado';
                   const jaEncerrado = Boolean(p.encerrado_em);
                   return (
@@ -517,7 +527,7 @@ export default function AdminPedidosOnline() {
                       <div className="flex-1 min-w-0">
                         <div className="font-semibold text-stone-800 text-sm flex items-center gap-1">
                           <span className="min-w-0">#{p.numero} – {p.tipo_entrega === 'retirada' ? 'RETIRADA' : 'ENTREGA'}</span>
-                          {isAguardando && (
+                          {destacarContato && (
                             <button type="button" onClick={() => copiarClipboard(textoCardPedido(p))} className="p-0.5 rounded text-stone-400 hover:text-stone-600 hover:bg-stone-100" title="Copiar dados do card">
                               <Copy className="w-3.5 h-3.5" />
                             </button>
@@ -529,7 +539,7 @@ export default function AdminPedidosOnline() {
                           {p.cliente_nome} –{' '}
                           {p.cliente_whatsapp ? (
                             <>
-                              {isAguardando ? (
+                              {destacarContato ? (
                                 <>
                                   {p.cliente_whatsapp}
                                   <button
@@ -600,6 +610,27 @@ export default function AdminPedidosOnline() {
                             <button type="button" onClick={() => setPopupCancelar({ pedidoId: p.id, adminOverride: !pedidoPodeEditarSemConfirmacao(p) })} className="rounded border border-red-200 px-2 py-1 text-red-600 hover:bg-red-50">Cancelar</button>
                           </>
                         )}
+                        {isAguardandoPagamento && (
+                          <>
+                            {p.infinitepay_checkout_url && (
+                              <a
+                                href={p.infinitepay_checkout_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="rounded border border-violet-300 px-2 py-1 text-violet-800 hover:bg-violet-50"
+                              >
+                                Link de pagamento
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setConfirmarPagamentoAceitar(p)}
+                              className="rounded border border-green-600 bg-green-600 px-2 py-1 text-white font-medium hover:bg-green-700"
+                            >
+                              Confirmar pagamento e aceitar
+                            </button>
+                          </>
+                        )}
                         {isAguardando && (
                           <>
                             {!p.pedido_pago && (
@@ -614,7 +645,7 @@ export default function AdminPedidosOnline() {
                             <button type="button" onClick={() => setConfirmarAceitar(p)} className="rounded border border-green-600 bg-green-600 px-2 py-1 text-white font-medium hover:bg-green-700">Aceitar</button>
                           </>
                         )}
-                        {!jaEncerrado && (
+                        {!jaEncerrado && !isAguardandoPagamento && (
                           <button type="button" onClick={() => abrirEnviarParaMesa(p)} className="rounded border border-stone-300 px-2 py-1 text-stone-600 hover:bg-stone-50">Enviar para mesa</button>
                         )}
                         {isFinalizado && !jaEncerrado && (
@@ -880,6 +911,35 @@ export default function AdminPedidosOnline() {
             <div className="flex gap-2">
               <button onClick={() => { handleAceitar(confirmarAceitar.id); setConfirmarAceitar(null); }} className="flex-1 rounded-lg bg-green-600 py-2 text-white hover:bg-green-700">Sim, aceitar</button>
               <button onClick={() => setConfirmarAceitar(null)} className="rounded-lg border border-stone-300 px-4 py-2 text-stone-600">Não</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmarPagamentoAceitar && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+            <h3 className="font-semibold text-stone-800 mb-2">Confirmar pagamento e aceitar</h3>
+            <p className="text-sm text-stone-600 mb-4">
+              O cliente do pedido #{confirmarPagamentoAceitar.numero} pagou por fora (ex.: PIX no WhatsApp)? O pedido será marcado como <strong className="text-stone-800">pago</strong> e enviado para a cozinha.
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  mutationPagamentoAceitar.mutate(confirmarPagamentoAceitar.id, {
+                    onSuccess: () => setConfirmarPagamentoAceitar(null),
+                    onError: (e) => alert(e instanceof Error ? e.message : 'Erro ao confirmar pagamento.'),
+                  });
+                }}
+                disabled={mutationPagamentoAceitar.isPending}
+                className="flex-1 rounded-lg bg-green-600 py-2 text-white font-medium hover:bg-green-700 disabled:opacity-50"
+              >
+                {mutationPagamentoAceitar.isPending ? 'Confirmando...' : 'Sim, confirmar e aceitar'}
+              </button>
+              <button type="button" onClick={() => setConfirmarPagamentoAceitar(null)} className="rounded-lg border border-stone-300 px-4 py-2 text-stone-600">
+                Não
+              </button>
             </div>
           </div>
         </div>

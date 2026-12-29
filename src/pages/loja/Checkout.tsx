@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { createPedidoOnline, getProdutos, validarCupom } from '../../lib/api';
+import { createPedidoOnline, criarCheckoutInfinitePay, ehFormaPagarAgora, FORMA_PAGAR_AGORA, getProdutos, validarCupom } from '../../lib/api';
 import { queryKeys } from '../../lib/queryClient';
 import { precoVenda } from '../../types/database';
 import type { SavedItem } from './Carrinho';
@@ -15,9 +15,27 @@ const CLIENTE_KEY = 'lanchonete_cliente';
 type SavedCliente = {
   nome?: string;
   whatsapp?: string;
+  email?: string;
   endereco?: string;
   pontoReferencia?: string;
 };
+
+function emailValido(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+function observacaoFormaPagamento(forma: string): string {
+  if (ehFormaPagarAgora(forma)) return 'via Pix ou crédito';
+  const key = forma
+    .trim()
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase();
+  if (key === 'dinheiro') return 'ao receber o pedido';
+  if (key === 'pix') return 'receber chave pelo WhatsApp';
+  if (key === 'credito' || key === 'debito') return 'Na maquininha ao receber';
+  return '';
+}
 
 function getSavedCliente(): SavedCliente | null {
   try {
@@ -53,6 +71,7 @@ export default function LojaCheckout() {
   const { loading: configLoading, lanchoneteAberta, soRetirada, formasPagamento, taxaEntrega, mensagemAbertura } = useLojaConfig();
   const [nome, setNome] = useState(() => getSavedCliente()?.nome ?? '');
   const [whatsapp, setWhatsapp] = useState(() => getSavedCliente()?.whatsapp ?? '');
+  const [email, setEmail] = useState(() => getSavedCliente()?.email ?? '');
   const whatsappInputRef = useRef<HTMLInputElement | null>(null);
   const [tipoEntrega, setTipoEntrega] = useState<'entrega' | 'retirada'>('entrega');
   const [endereco, setEndereco] = useState(() => getSavedCliente()?.endereco ?? '');
@@ -117,6 +136,24 @@ export default function LojaCheckout() {
     };
   }, [cupom]);
 
+  const formasCheckout = (() => {
+    const rest: string[] = [];
+    let temPagarAgora = false;
+    for (const f of formasPagamento) {
+      if (ehFormaPagarAgora(f)) temPagarAgora = true;
+      else rest.push(f);
+    }
+    return temPagarAgora ? [FORMA_PAGAR_AGORA, ...rest] : rest;
+  })();
+
+  useEffect(() => {
+    if (!formaPagamento) return;
+    const ok = formasPagamento.some(
+      (f) => f === formaPagamento || (ehFormaPagarAgora(f) && ehFormaPagarAgora(formaPagamento)),
+    );
+    if (!ok) setFormaPagamento('');
+  }, [formasPagamento, formaPagamento]);
+
   const byId: Record<string, number> = {};
   produtos.forEach((p) => { byId[p.id] = Number.isFinite(Number(p.valor)) ? Number(p.valor) : 0; });
   const rawSubtotal = cart.reduce((s, i) => s + (byId[i.produto_id] ?? 0) * (i.quantidade || 0), 0);
@@ -171,6 +208,32 @@ export default function LojaCheckout() {
       }));
       if (itens.length === 0) throw new Error('Nenhum item válido no carrinho.');
 
+      const dadosCliente = {
+        nome,
+        whatsapp: whatsToUse,
+        email: email.trim(),
+        endereco: tipoEntrega === 'entrega' ? endereco : '',
+        pontoReferencia,
+      } satisfies SavedCliente;
+
+      if (ehFormaPagarAgora(formaPagamento)) {
+        const { url } = await criarCheckoutInfinitePay({
+          cliente_nome: nome,
+          cliente_whatsapp: whatsToUse,
+          cliente_email: email.trim(),
+          cliente_endereco: tipoEntrega === 'entrega' ? endereco : 'Retirada no local',
+          ponto_referencia: tipoEntrega === 'entrega' && pontoReferencia ? pontoReferencia : undefined,
+          tipo_entrega: tipoEntrega,
+          observacoes: observacoes || undefined,
+          cupom_codigo: cupomValidado ? cupomValidado.codigo : undefined,
+          itens: itens.map(({ produto_id, quantidade, observacao }) => ({ produto_id, quantidade, observacao })),
+        });
+        localStorage.setItem(CLIENTE_KEY, JSON.stringify(dadosCliente));
+        localStorage.removeItem(CART_KEY);
+        window.location.assign(url);
+        return;
+      }
+
       await createPedidoOnline(
         {
           cliente_nome: nome,
@@ -187,15 +250,7 @@ export default function LojaCheckout() {
         { allowed: true, taxaEntrega: taxaEntrega ?? undefined },
       );
 
-      localStorage.setItem(
-        CLIENTE_KEY,
-        JSON.stringify({
-          nome,
-          whatsapp: whatsToUse,
-          endereco: tipoEntrega === 'entrega' ? endereco : '',
-          pontoReferencia,
-        } satisfies SavedCliente),
-      );
+      localStorage.setItem(CLIENTE_KEY, JSON.stringify(dadosCliente));
       localStorage.removeItem(CART_KEY);
       navigate('/obrigado');
     } catch (err: any) {
@@ -225,6 +280,15 @@ export default function LojaCheckout() {
     }
     if (!whatsTrim) {
       setError('Informe o número do WhatsApp.');
+      return;
+    }
+    const emailTrim = email.trim();
+    if (!emailTrim) {
+      setError('Informe o e-mail.');
+      return;
+    }
+    if (!emailValido(emailTrim)) {
+      setError('Informe um e-mail válido.');
       return;
     }
     if (!formaTrim) {
@@ -284,10 +348,6 @@ export default function LojaCheckout() {
   const whatsDraftDigits = whatsappDraft.replace(/\D/g, '');
   const whatsDraftTemQuantidadeCorreta = whatsDraftDigits.length === 11;
 
-  useEffect(() => {
-    if (formaPagamento && !formasPagamento.includes(formaPagamento)) setFormaPagamento('');
-  }, [formasPagamento, formaPagamento]);
-
   return (
     <div className="min-h-screen bg-stone-50">
       <header className="border-b border-stone-200 bg-white px-4 py-4">
@@ -316,6 +376,19 @@ export default function LojaCheckout() {
               required
               placeholder="(00) 00000-0000"
               maxLength={15}
+              className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-stone-600">E-mail *</label>
+            <input
+              type="email"
+              inputMode="email"
+              autoComplete="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+              placeholder="seu@email.com"
               className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2"
             />
           </div>
@@ -351,9 +424,12 @@ export default function LojaCheckout() {
             <label className="block text-sm font-medium text-stone-600">Forma de pagamento *</label>
             <select value={formaPagamento} onChange={(e) => setFormaPagamento(e.target.value)} required className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2">
               <option value="">Selecione</option>
-              {formasPagamento.map((f) => (
-                <option key={f} value={f}>{f}</option>
-              ))}
+              {formasCheckout.map((f) => {
+                const obs = observacaoFormaPagamento(f);
+                return (
+                  <option key={f} value={f}>{obs ? `${f} (${obs})` : f}</option>
+                );
+              })}
             </select>
           </div>
           {formaPagamento === 'Dinheiro' && (
@@ -389,7 +465,11 @@ export default function LojaCheckout() {
             <div className="flex justify-between font-semibold text-stone-800 mt-2 pt-2 border-t border-stone-200"><span>Total</span><span>R$ {(Number.isFinite(totalPedido) ? totalPedido : 0).toFixed(2)}</span></div>
           </div>
           <button type="submit" disabled={submitting} className="w-full rounded-lg bg-amber-600 py-3 font-medium text-white hover:bg-amber-700 disabled:opacity-50">
-            {submitting ? 'Enviando...' : `Confirmar pedido - Total R$ ${(Number.isFinite(totalPedido) ? totalPedido : 0).toFixed(2)}`}
+            {submitting
+              ? (ehFormaPagarAgora(formaPagamento) ? 'Abrindo pagamento...' : 'Enviando...')
+              : ehFormaPagarAgora(formaPagamento)
+                ? `PAGAR AGORA - Total R$ ${(Number.isFinite(totalPedido) ? totalPedido : 0).toFixed(2)}`
+                : `Confirmar pedido - Total R$ ${(Number.isFinite(totalPedido) ? totalPedido : 0).toFixed(2)}`}
           </button>
         </form>
       </main>

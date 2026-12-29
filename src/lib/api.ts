@@ -41,6 +41,9 @@ export async function setConfigValue(key: string, value: string | number) {
 
 const FORMAS_PAGAMENTO_PADRAO = ['PIX', 'Crédito', 'Débito', 'Dinheiro'];
 
+/** Pagamento online via checkout hospedado da InfinitePay. */
+export const FORMA_PAGAR_AGORA = 'PAGAR AGORA';
+
 /** Converte texto sem acentos / espaços extras para comparação. */
 function formaPagamentoChaveNormalizada(s: string): string {
   return String(s)
@@ -52,14 +55,29 @@ function formaPagamentoChaveNormalizada(s: string): string {
     .trim();
 }
 
+export function ehFormaPagarAgora(forma: string | null | undefined): boolean {
+  return formaPagamentoChaveNormalizada(forma ?? '') === 'pagar agora';
+}
+
 /** Unifica rótulos legados (cartão crédito/débito etc.) para o padrão da loja online. */
 function migrarFormaPagamentoLojaOnline(s: string): string {
   const t = String(s).trim();
   if (!t) return t;
   const key = formaPagamentoChaveNormalizada(t);
+  if (key === 'pagar agora') return FORMA_PAGAR_AGORA;
   if (key.includes('debito')) return 'Débito';
   if (key === 'credito' || key === 'cartao credito' || key === 'cartao de credito') return 'Crédito';
   return t;
+}
+
+function ordenarFormasPagamentoLoja(formas: string[]): string[] {
+  const rest: string[] = [];
+  let temPagarAgora = false;
+  for (const f of formas) {
+    if (ehFormaPagarAgora(f)) temPagarAgora = true;
+    else rest.push(f);
+  }
+  return temPagarAgora ? [FORMA_PAGAR_AGORA, ...rest] : rest;
 }
 
 /** Formas de pagamento disponíveis na loja online. Retorna as marcadas no admin. */
@@ -67,12 +85,16 @@ export async function getLojaOnlineFormasPagamento(): Promise<string[]> {
   const { data } = await supabase.from('config').select('value').eq('key', 'loja_online_formas_pagamento').maybeSingle();
   const v = (data as { value?: unknown } | null)?.value;
   if (!Array.isArray(v) || v.length === 0) return [...FORMAS_PAGAMENTO_PADRAO];
-  return v.filter((x): x is string => typeof x === 'string').map(migrarFormaPagamentoLojaOnline);
+  return ordenarFormasPagamentoLoja(
+    v.filter((x): x is string => typeof x === 'string').map(migrarFormaPagamentoLojaOnline),
+  );
 }
 
 /** Atualiza as formas de pagamento disponíveis na loja online. */
 export async function setLojaOnlineFormasPagamento(formas: string[]) {
-  const validas = formas.filter((f) => typeof f === 'string' && f.trim());
+  const validas = ordenarFormasPagamentoLoja(
+    formas.filter((f) => typeof f === 'string' && f.trim()).map(migrarFormaPagamentoLojaOnline),
+  );
   await (supabase as any).from('config').upsert({ key: 'loja_online_formas_pagamento', value: validas.length ? validas : FORMAS_PAGAMENTO_PADRAO, updated_at: new Date().toISOString() });
 }
 
@@ -444,7 +466,7 @@ export async function getAdminSidebarCounts(): Promise<{ mesas: number; viagem: 
   const comandaAberta = (p: any) => (Array.isArray(p.comandas) ? p.comandas[0]?.aberta : p.comandas?.aberta) !== false;
   const viagem = (viagemList as any[]).filter((p) => p.status === 'finalizado' && comandaAberta(p)).length;
   const online = (onlineList as any[]).filter(
-    (p) => p.status === 'aguardando_aceite' || p.status === 'novo_pedido' || p.status === 'em_preparacao' || (p.status === 'finalizado' && !p.encerrado_em)
+    (p) => p.status === 'aguardando_pagamento' || p.status === 'aguardando_aceite' || p.status === 'novo_pedido' || p.status === 'em_preparacao' || (p.status === 'finalizado' && !p.encerrado_em)
   ).length;
   const cozinha = (cozinhaList as any[]).filter((p) => p.status === 'novo_pedido' || p.status === 'em_preparacao').length;
   return { mesas: mesasSet.size, viagem, online, cozinha };
@@ -905,7 +927,7 @@ export async function getPedidoStatus(pedidoId: string): Promise<{ status: strin
   return data as { status: string } | null;
 }
 
-const STATUS_EDITAVEL = ['novo_pedido', 'aguardando_aceite'];
+const STATUS_EDITAVEL = ['novo_pedido', 'aguardando_aceite', 'aguardando_pagamento'];
 
 /**
  * Atualiza os itens de um pedido. Só permite se o status for novo_pedido ou aguardando_aceite.
@@ -1214,6 +1236,19 @@ export async function getPedidosOnlinePendentes() {
   return (data ?? []) as any[];
 }
 
+export async function getPedidosOnlineAguardandoPagamento() {
+  const { desde, ate } = ultimas12HorasUTC();
+  const { data } = await supabase
+    .from('pedidos')
+    .select('*, pedido_itens(*, produtos(*))')
+    .eq('origem', 'online')
+    .eq('status', 'aguardando_pagamento')
+    .gte('created_at', desde)
+    .lte('created_at', ate)
+    .order('created_at', { ascending: true });
+  return (data ?? []) as any[];
+}
+
 export async function getPedidosOnlineTodos() {
   const { desde, ate } = ultimas12HorasUTC();
   const { data } = await supabase
@@ -1249,20 +1284,50 @@ async function getPedidosOnlineEncerradosUltimas12h() {
 }
 
 /** Retorno usado por useQuery (Pedidos Online + useNovoPedidoOnline). Kanban mostra últimas 12 horas. Realtime invalida a query. */
-export async function fetchPedidosOnlineData(): Promise<{ pendentes: any[]; todos: any[]; encerradosHoje: any[] }> {
-  const [pend, all, encerrados] = await Promise.all([
+export async function fetchPedidosOnlineData(): Promise<{
+  pendentes: any[];
+  aguardandoPagamento: any[];
+  todos: any[];
+  encerradosHoje: any[];
+}> {
+  const [pend, aguardandoPag, all, encerrados] = await Promise.all([
     getPedidosOnlinePendentes(),
+    getPedidosOnlineAguardandoPagamento(),
     getPedidosOnlineTodos(),
     getPedidosOnlineEncerradosUltimas12h(),
   ]);
-  const todos = (all as any[]).filter((p) => p.status !== 'aguardando_aceite' && !p.encerrado_em);
-  return { pendentes: pend, todos, encerradosHoje: encerrados };
+  const todos = (all as any[]).filter(
+    (p) => p.status !== 'aguardando_aceite' && p.status !== 'aguardando_pagamento' && !p.encerrado_em,
+  );
+  return { pendentes: pend, aguardandoPagamento: aguardandoPag, todos, encerradosHoje: encerrados };
 }
 
 export async function acceptPedidoOnline(pedidoId: string) {
   const now = new Date().toISOString();
   const status = await statusPedidoOnlineAposAceite(pedidoId);
   await (supabase as any).from('pedidos').update({ status, aceito_em: now, updated_at: now }).eq('id', pedidoId);
+}
+
+/** Admin: cliente pagou por fora (ex.: PIX no WhatsApp). Marca pago e aceita, como o webhook da InfinitePay. */
+export async function confirmarPagamentoManualEAceitarPedidoOnline(pedidoId: string) {
+  const { data: row, error: selErr } = await supabase.from('pedidos').select('id, origem, status').eq('id', pedidoId).maybeSingle();
+  if (selErr) throw selErr;
+  const ped = row as { id: string; origem: string; status: string } | null;
+  if (!ped || ped.origem !== 'online') throw new Error('Pedido não encontrado ou não é online.');
+  if (ped.status === 'cancelado') throw new Error('Não é possível alterar pedido cancelado.');
+  if (ped.status !== 'aguardando_pagamento') {
+    throw new Error('Só é possível confirmar pagamento de pedido aguardando pagamento.');
+  }
+  const now = new Date().toISOString();
+  const status = await statusPedidoOnlineAposAceite(pedidoId);
+  const { error } = await (supabase as any).from('pedidos').update({
+    status,
+    pedido_pago: true,
+    aceito_em: now,
+    forma_pagamento: 'PIX',
+    updated_at: now,
+  }).eq('id', pedidoId);
+  if (error) throw error;
 }
 
 export async function setImprimidoEntregaPedido(pedidoId: string) {
@@ -1409,6 +1474,40 @@ export async function createPedidoOnline(
   const ped = pedido as { id: string };
   await (supabase as any).from('pedido_itens').insert(payload.itens.map((i) => ({ pedido_id: ped.id, produto_id: i.produto_id, quantidade: i.quantidade, valor_unitario: i.valor_unitario, observacao: i.observacao ?? null })));
   return pedido;
+}
+
+export async function criarCheckoutInfinitePay(payload: {
+  cliente_nome: string;
+  cliente_whatsapp: string;
+  cliente_email: string;
+  cliente_endereco: string;
+  ponto_referencia?: string;
+  tipo_entrega?: 'entrega' | 'retirada';
+  observacoes?: string;
+  cupom_codigo?: string;
+  itens: { produto_id: string; quantidade: number; observacao?: string }[];
+}): Promise<{ url: string; pedido_id: string }> {
+  const { data, error } = await supabase.functions.invoke('checkout-infinitepay', {
+    body: { ...payload, redirect_origin: window.location.origin },
+  });
+  if (error) throw new Error(error.message || 'Erro ao criar pagamento online.');
+  const url = (data as { url?: string; error?: string } | null)?.url;
+  const errMsg = (data as { error?: string } | null)?.error;
+  if (errMsg) throw new Error(errMsg);
+  if (!url) throw new Error('InfinitePay não devolveu o link de pagamento.');
+  return { url, pedido_id: (data as { pedido_id: string }).pedido_id };
+}
+
+export async function confirmarPagamentoInfinitePay(args: {
+  order_nsu: string;
+  slug: string;
+  transaction_nsu: string;
+}): Promise<{ paid: boolean; already?: boolean; error?: string }> {
+  const { data, error } = await supabase.functions.invoke('confirm-infinitepay', { body: args });
+  if (error) throw new Error(error.message || 'Erro ao confirmar pagamento.');
+  const body = data as { paid?: boolean; already?: boolean; error?: string } | null;
+  if (body?.error) throw new Error(body.error);
+  return { paid: Boolean(body?.paid), already: body?.already };
 }
 
 export async function getCuponsAtivos() {
