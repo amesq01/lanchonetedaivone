@@ -4,6 +4,7 @@ import { getProdutos, getCategorias } from '../../lib/api';
 import type { ProdutoWithCategorias } from '../../types/database';
 import type { Categoria } from '../../types/database';
 import { precoBase, precoVenda, emPromocaoPorOrigem, imagensProduto } from '../../types/database';
+import { acompanhamentosDoProduto, linhaAcompanha } from '../../lib/complementos';
 
 function CardapioLoading() {
   return (
@@ -68,8 +69,11 @@ function ModalProdutoCardapio({ produto, onClose }: { produto: ProdutoWithCatego
           {produto.ingredientes && (
             <p className="mt-3 text-sm text-stone-600"><span className="font-medium text-stone-700">Ingredientes:</span> {produto.ingredientes}</p>
           )}
-          {produto.acompanhamentos && (
-            <p className="mt-1 text-sm text-stone-600"><span className="font-medium text-stone-700">Acompanhamentos:</span> {produto.acompanhamentos}</p>
+          {acompanhamentosDoProduto(produto).length > 0 && (
+            <p className="mt-1 text-sm text-stone-600">
+              <span className="font-medium text-stone-700">Acompanha:</span>{' '}
+              {acompanhamentosDoProduto(produto).map(({ item, quantidade }) => linhaAcompanha(item.nome, quantidade)).join(', ')}
+            </p>
           )}
           <div className="mt-4 font-semibold text-amber-600">
             {emPromo ? (
@@ -134,9 +138,10 @@ function CardItem({ produto, onClick }: { produto: ProdutoWithCategorias; onClic
               <span className="font-medium text-stone-600">Ingredientes:</span> {produto.ingredientes}
             </p>
           )}
-          {produto.acompanhamentos && (
+          {acompanhamentosDoProduto(produto).length > 0 && (
             <p className="text-xs text-stone-500 print:text-[10px] hidden sm:block print:block">
-              <span className="font-medium text-stone-600">Acompanhamentos:</span> {produto.acompanhamentos}
+              <span className="font-medium text-stone-600">Acompanha:</span>{' '}
+              {acompanhamentosDoProduto(produto).map(({ item, quantidade }) => linhaAcompanha(item.nome, quantidade)).join(', ')}
             </p>
           )}
         </div>

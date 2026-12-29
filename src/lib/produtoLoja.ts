@@ -38,3 +38,8 @@ export function produtoIndisponivelNoCardapio(p: Pick<ProdutoWithCategorias, 'at
   if (p.ativo === false) return true;
   return Number(p.quantidade ?? 0) <= 0;
 }
+
+/** Se false, o produto não aparece no cardápio da loja online (PDV/admin continuam vendo). */
+export function produtoVisivelNaLojaOnline(p: Pick<ProdutoWithCategorias, 'visivel_loja_online'>): boolean {
+  return p.visivel_loja_online !== false;
+}

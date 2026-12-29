@@ -4,17 +4,19 @@ import { useQuery } from '@tanstack/react-query';
 import { Trash2 } from 'lucide-react';
 import { getProdutos, validarCupom } from '../../lib/api';
 import { queryKeys } from '../../lib/queryClient';
-import type { Produto } from '../../types/database';
+import type { Produto, ProdutoWithCategorias } from '../../types/database';
 import { precoVenda, imagensProduto } from '../../types/database';
+import { acompanhamentosDoProduto, adicionaisDoProduto, linhaAcompanha, qtdAcompanhaTotal, totalAdicionaisCarrinho } from '../../lib/complementos';
 import { useLojaConfig } from '../../contexts/LojaConfigContext';
 import { quantidadeMinimaLoja } from '../../lib/produtoLoja';
 
-type Item = { produto: Produto; quantidade: number; observacao: string };
+type Item = { produto: Produto; quantidade: number; observacao: string; adicionais?: SavedAdicional[] };
 
 const CART_KEY = 'lanchonete_cart';
 const CUPOM_KEY = 'lanchonete_cupom';
 
-export type SavedItem = { produto_id: string; quantidade: number; observacao: string };
+export type SavedAdicional = { adicional_id: string; quantidade: number };
+export type SavedItem = { produto_id: string; quantidade: number; observacao: string; adicionais?: SavedAdicional[] };
 
 export function getCart(): SavedItem[] {
   try {
@@ -44,7 +46,12 @@ export function clearCupomAplicado() {
 }
 
 function saveCart(items: Item[]) {
-  const toSave = items.map((i) => ({ produto_id: i.produto.id, quantidade: i.quantidade, observacao: i.observacao }));
+  const toSave = items.map((i) => ({
+    produto_id: i.produto.id,
+    quantidade: i.quantidade,
+    observacao: i.observacao,
+    ...(i.adicionais?.length ? { adicionais: i.adicionais } : {}),
+  }));
   localStorage.setItem(CART_KEY, JSON.stringify(toSave));
 }
 
@@ -72,7 +79,7 @@ export default function LojaCarrinho() {
       if (exist) exist.quantidade++;
       else saved = [...saved, { produto_id: addId, quantidade: min, observacao: '' }];
     }
-    const cart: Item[] = saved.map((s) => ({ produto: map[s.produto_id], quantidade: s.quantidade, observacao: s.observacao })).filter((i) => i.produto);
+    const cart: Item[] = saved.map((s) => ({ produto: map[s.produto_id], quantidade: s.quantidade, observacao: s.observacao, adicionais: s.adicionais })).filter((i) => i.produto);
     setItens(cart);
     saveCart(cart);
   }, [list, addId]);
@@ -110,7 +117,10 @@ export default function LojaCarrinho() {
     });
   };
 
-  const rawSubtotal = itens.reduce((s, i) => s + i.quantidade * precoVenda(i.produto, 'online'), 0);
+  const rawSubtotal = itens.reduce((s, i) => {
+    const extras = totalAdicionaisCarrinho(i.adicionais, adicionaisDoProduto(i.produto as ProdutoWithCategorias));
+    return s + i.quantidade * precoVenda(i.produto, 'online') + extras;
+  }, 0);
   const subtotal = Number.isFinite(rawSubtotal) ? rawSubtotal : 0;
   let rawDesconto = cupomAplicado ? (subtotal * Number(cupomAplicado.porcentagem)) / 100 : 0;
   if (cupomAplicado?.valorMaximo != null) rawDesconto = Math.min(rawDesconto, cupomAplicado.valorMaximo);
@@ -184,7 +194,21 @@ export default function LojaCarrinho() {
                     {imagensProduto(item.produto)[0] ? <img src={imagensProduto(item.produto)[0]} alt="" className="rounded-lg w-full h-full object-cover" /> : 'IMG'}
                   </div>
                   <div className="flex-1 min-w-0">
-                    <div className="font-medium text-stone-800">{item.produto.descricao}</div>
+                    <div className="font-medium text-stone-800">{item.produto.nome || item.produto.descricao}</div>
+                    {acompanhamentosDoProduto(item.produto as ProdutoWithCategorias).length > 0 && (
+                      <p className="mt-1 text-xs text-stone-500">
+                        Acompanha {acompanhamentosDoProduto(item.produto as ProdutoWithCategorias).map(({ item: ac, quantidade }) => linhaAcompanha(ac.nome, qtdAcompanhaTotal(quantidade, item.quantidade))).join(', ')}
+                      </p>
+                    )}
+                    {adicionaisDoProduto(item.produto as ProdutoWithCategorias).filter((a) => (item.adicionais ?? []).some((x) => x.adicional_id === a.item.id && x.quantidade > 0)).length > 0 && (
+                      <ul className="mt-1 text-xs text-amber-700">
+                        {(item.adicionais ?? []).map((extra) => {
+                          const cat = adicionaisDoProduto(item.produto as ProdutoWithCategorias).find((a) => a.item.id === extra.adicional_id);
+                          if (!cat || extra.quantidade < 1) return null;
+                          return <li key={extra.adicional_id}>+ {extra.quantidade}x {cat.item.nome} (R$ {(Number(cat.item.valor) * extra.quantidade).toFixed(2)})</li>;
+                        })}
+                      </ul>
+                    )}
                     <input type="text" value={item.observacao} onChange={(e) => setObs(i, e.target.value)} placeholder="Observação (ex: sem cebola)" className="mt-1 w-full text-sm rounded border border-stone-200 px-2 py-1" />
                     <div className="mt-1 flex items-center gap-2">
                       <button type="button" onClick={() => updateQtd(i, -1)} className="w-8 h-8 rounded border border-stone-300 text-stone-600">−</button>
@@ -196,7 +220,7 @@ export default function LojaCarrinho() {
                     )}
                   </div>
                   <div className="flex flex-col items-end gap-1">
-                    <span className="font-medium text-amber-600">R$ {(item.quantidade * precoVenda(item.produto, 'online')).toFixed(2)}</span>
+                    <span className="font-medium text-amber-600">R$ {(item.quantidade * precoVenda(item.produto, 'online') + totalAdicionaisCarrinho(item.adicionais, adicionaisDoProduto(item.produto as ProdutoWithCategorias))).toFixed(2)}</span>
                     <button type="button" onClick={() => removeItem(i)} className="p-1.5 rounded text-stone-400 hover:bg-red-50 hover:text-red-600" title="Remover item" aria-label="Remover item">
                       <Trash2 size={18} />
                     </button>

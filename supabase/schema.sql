@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS produtos (
   quantidade INT DEFAULT 0,
   quantidade_minima INT NOT NULL DEFAULT 1 CHECK (quantidade_minima >= 1),
   ativo BOOLEAN DEFAULT TRUE,
+  visivel_loja_online BOOLEAN NOT NULL DEFAULT TRUE,
   imagem_url TEXT,
   vai_para_cozinha BOOLEAN DEFAULT TRUE,
   categoria_id UUID REFERENCES categorias(id) ON DELETE SET NULL,

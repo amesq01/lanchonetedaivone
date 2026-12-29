@@ -29,8 +29,18 @@ type PedidoCozinha = {
   pedido_itens?: Array<{
     id?: string;
     quantidade?: number;
-    produtos?: { nome?: string | null; descricao?: string | null; vai_para_cozinha?: boolean | null } | null;
+    produtos?: {
+      nome?: string | null;
+      descricao?: string | null;
+      vai_para_cozinha?: boolean | null;
+      produto_itens_acompanha?: Array<{
+        quantidade?: number | null;
+        itens_acompanha?: { nome?: string | null; ativo?: boolean | null } | null;
+      }> | null;
+    } | null;
     observacao?: string | null;
+    pedido_item_adicional?: Array<{ nome?: string | null; quantidade?: number | null }> | null;
+    pedido_item_acompanha?: Array<{ nome?: string | null; quantidade?: number | null }> | null;
   }> | null;
 };
 
@@ -76,11 +86,31 @@ function buildPedidoCozinhaTexto(pedido: PedidoCozinha): string {
 
   const itens = (pedido.pedido_itens ?? [])
     .filter((i) => Boolean(i.produtos?.vai_para_cozinha))
-    .map((i) => {
+    .flatMap((i) => {
       const qtd = i.quantidade ?? 0;
       const nomeItem = safeStr(i.produtos?.nome || i.produtos?.descricao || '-');
       const obs = i.observacao ? ` (${safeStr(i.observacao)})` : '';
-      return `${qtd}x ${nomeItem}${obs}`;
+      const extras = (i.pedido_item_adicional ?? []).filter((e) => Number(e.quantidade) > 0);
+      const extraLinhas = extras.map((e) => `  + ${e.quantidade}x ${safeStr(e.nome)}`);
+      const snap = (i.pedido_item_acompanha ?? []).filter((a) => Number(a.quantidade) > 0 && safeStr(a.nome).trim());
+      const acompanhaLista = snap.length
+        ? snap.map((a) => {
+            const n = Number(a.quantidade) || 0;
+            const nome = safeStr(a.nome).trim();
+            return n > 1 ? `${n} ${nome}` : nome;
+          })
+        : (i.produtos?.produto_itens_acompanha ?? [])
+            .map((row) => {
+              const item = row.itens_acompanha;
+              if (!item || item.ativo === false || !safeStr(item.nome).trim()) return null;
+              const porUnidade = Math.max(1, Math.floor(Number(row.quantidade) || 1));
+              const total = porUnidade * Math.max(0, Math.floor(Number(qtd) || 0));
+              const nome = safeStr(item.nome).trim();
+              return total > 1 ? `${total} ${nome}` : nome;
+            })
+            .filter((x): x is string => Boolean(x));
+      const acompanhaLinha = acompanhaLista.length ? [`  Acompanha: ${acompanhaLista.join(', ')}`] : [];
+      return [`${qtd}x ${nomeItem}${obs}`, ...acompanhaLinha, ...extraLinhas];
     });
 
   const lines: string[] = [];
@@ -139,9 +169,17 @@ function buildEscPosBytesComFonteMaior(texto: string): Uint8Array {
     // Cabeçalho em fonte normal
     for (const linha of cabecalho) appendLine(linha);
 
-    // Somente os itens em fonte maior (altura dobrada)
+    // Somente os itens em fonte maior (altura dobrada); acompanhamentos em fonte pequena
     out.push(GS, 0x21, 0x01);
-    for (const linha of itens) appendLine(linha);
+    for (const linha of itens) {
+      if (linha.trimStart().startsWith('Acompanha')) {
+        out.push(GS, 0x21, 0x00);
+        appendLine(linha);
+        out.push(GS, 0x21, 0x01);
+      } else {
+        appendLine(linha);
+      }
+    }
     // Retorna para fonte normal
     out.push(GS, 0x21, 0x00);
   }

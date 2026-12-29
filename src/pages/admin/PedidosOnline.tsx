@@ -425,7 +425,10 @@ export default function AdminPedidosOnline() {
   }
 
   function totalPedido(p: any) {
-    const subtotal = (p.pedido_itens ?? []).reduce((s: number, i: any) => s + (i.quantidade || 0) * Number(i.valor_unitario || 0), 0);
+    const subtotal = (p.pedido_itens ?? []).reduce((s: number, i: any) => {
+      const extras = (i.pedido_item_adicional ?? []).reduce((se: number, e: any) => se + Number(e.quantidade || 0) * Number(e.valor_unitario || 0), 0);
+      return s + (i.quantidade || 0) * Number(i.valor_unitario || 0) + extras;
+    }, 0);
     const desconto = Number(p.desconto ?? 0);
     const taxa = Number(p.taxa_entrega ?? 0);
     return Math.max(0, subtotal - desconto + taxa);
@@ -579,9 +582,17 @@ export default function AdminPedidosOnline() {
                           )}
                         </div>
                         {!isAguardando && <span className={`ml-1 text-xs px-1.5 py-0.5 rounded ${jaEncerrado ? 'bg-green-200 text-green-800 font-medium' : 'bg-stone-100 text-stone-600'}`}>{jaEncerrado ? 'Entregue' : (statusLabel[p.status] ?? p.status)}</span>}
-                        <ul className="mt-1 text-xs text-stone-600 line-clamp-2">
+                        <ul className="mt-1 text-xs text-stone-600 line-clamp-4">
                           {(p.pedido_itens ?? []).map((i: any) => (
-                            <li key={i.id}>{i.quantidade}x {i.produtos?.nome || i.produtos?.descricao}</li>
+                            <li key={i.id}>
+                              {i.quantidade}x {i.produtos?.nome || i.produtos?.descricao}
+                              {(i.pedido_item_acompanha ?? []).length > 0 && (
+                                <span className="block text-[11px] text-stone-500">Acompanha: {(i.pedido_item_acompanha as { quantidade: number; nome: string }[]).map((a) => `${a.quantidade} ${a.nome}`).join(', ')}</span>
+                              )}
+                              {(i.pedido_item_adicional ?? []).length > 0 && (
+                                <span className="block text-[11px] text-amber-700">+ {(i.pedido_item_adicional as { quantidade: number; nome: string }[]).map((a) => `${a.quantidade}x ${a.nome}`).join(', ')}</span>
+                              )}
+                            </li>
                           ))}
                         </ul>
                       </div>

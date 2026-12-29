@@ -92,6 +92,7 @@ export interface Database {
           quantidade: number;
           quantidade_minima: number;
           ativo: boolean;
+          visivel_loja_online: boolean;
           imagem_url: string | null;
           imagens: string[] | null;
           vai_para_cozinha: boolean;
@@ -179,6 +180,76 @@ export interface Database {
           cozinha_preparado?: boolean;
         };
         Update: Partial<Database['public']['Tables']['pedido_itens']['Insert']>;
+      };
+      itens_acompanha: {
+        Row: {
+          id: string;
+          codigo: string;
+          nome: string;
+          quantidade: number;
+          ativo: boolean;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: Omit<Database['public']['Tables']['itens_acompanha']['Row'], 'id' | 'codigo' | 'created_at' | 'updated_at'> & {
+          id?: string;
+          codigo?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: Partial<Database['public']['Tables']['itens_acompanha']['Insert']>;
+      };
+      itens_adicional: {
+        Row: {
+          id: string;
+          codigo: string;
+          nome: string;
+          valor: number;
+          quantidade: number;
+          ativo: boolean;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: Omit<Database['public']['Tables']['itens_adicional']['Row'], 'id' | 'codigo' | 'created_at' | 'updated_at'> & {
+          id?: string;
+          codigo?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: Partial<Database['public']['Tables']['itens_adicional']['Insert']>;
+      };
+      produto_itens_acompanha: {
+        Row: { produto_id: string; item_id: string; quantidade: number };
+        Insert: Database['public']['Tables']['produto_itens_acompanha']['Row'];
+        Update: Partial<Database['public']['Tables']['produto_itens_acompanha']['Insert']>;
+      };
+      produto_itens_adicional: {
+        Row: { produto_id: string; item_id: string; quantidade: number };
+        Insert: Database['public']['Tables']['produto_itens_adicional']['Row'];
+        Update: Partial<Database['public']['Tables']['produto_itens_adicional']['Insert']>;
+      };
+      pedido_item_acompanha: {
+        Row: {
+          id: string;
+          pedido_item_id: string;
+          codigo: string;
+          nome: string;
+          quantidade: number;
+        };
+        Insert: Omit<Database['public']['Tables']['pedido_item_acompanha']['Row'], 'id'> & { id?: string };
+        Update: Partial<Database['public']['Tables']['pedido_item_acompanha']['Insert']>;
+      };
+      pedido_item_adicional: {
+        Row: {
+          id: string;
+          pedido_item_id: string;
+          codigo: string;
+          nome: string;
+          quantidade: number;
+          valor_unitario: number;
+        };
+        Insert: Omit<Database['public']['Tables']['pedido_item_adicional']['Row'], 'id'> & { id?: string };
+        Update: Partial<Database['public']['Tables']['pedido_item_adicional']['Insert']>;
       };
       insumos: {
         Row: {
@@ -283,6 +354,8 @@ export type Comanda = Database['public']['Tables']['comandas']['Row'];
 export type Categoria = Database['public']['Tables']['categorias']['Row'];
 export type ProdutoCategoria = Database['public']['Tables']['produto_categorias']['Row'];
 export type Produto = Database['public']['Tables']['produtos']['Row'];
+export type ItemAcompanha = Database['public']['Tables']['itens_acompanha']['Row'];
+export type ItemAdicional = Database['public']['Tables']['itens_adicional']['Row'];
 export type Cupom = Database['public']['Tables']['cupons']['Row'];
 export type Insumo = Database['public']['Tables']['insumos']['Row'];
 export type ProdutoInsumo = Database['public']['Tables']['produto_insumos']['Row'];
@@ -295,6 +368,8 @@ export type UnidadeInsumo = (typeof UNIDADES_INSUMO)[number];
 /** Produto com categorias (via produto_categorias). categorias é array de { id, nome }. */
 export type ProdutoWithCategorias = Produto & {
   produto_categorias?: { categoria_id: string; categorias: { id: string; nome: string } | null }[];
+  produto_itens_acompanha?: { quantidade: number; itens_acompanha: ItemAcompanha | null }[];
+  produto_itens_adicional?: { quantidade: number; itens_adicional: ItemAdicional | null }[];
 };
 
 export type OrigemPreco = 'presencial' | 'viagem' | 'online';

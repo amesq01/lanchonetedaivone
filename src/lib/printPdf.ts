@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import autoTable, { type CellHookData } from 'jspdf-autotable';
 import QRCode from 'qrcode';
 
 /** Código PIX Copia e Cola (EMV) — sem valor fixo; o cliente informa o valor no app do banco. */
@@ -136,7 +136,101 @@ function createPrintTarget(): PrintTarget {
   };
 }
 
-export type ItemConta = { codigo: string; descricao: string; quantidade: number; valor: number };
+export type ItemConta = { codigo: string; descricao: string; quantidade: number; valor: number; acompanha?: string };
+
+type ExtraPrint = { nome?: string; quantidade?: number; valor_unitario?: number };
+type AcompanhaPrint = { nome?: string; quantidade?: number };
+
+type ItemPedidoPrint = {
+  quantidade: number;
+  valor_unitario: number;
+  observacao?: string;
+  produtos?: {
+    codigo?: string;
+    nome?: string;
+    descricao?: string;
+    produto_itens_acompanha?: { quantidade?: number; itens_acompanha?: { nome?: string; ativo?: boolean } | null }[];
+  };
+  pedido_item_acompanha?: AcompanhaPrint[];
+  pedido_item_adicional?: ExtraPrint[];
+};
+
+function extrasDoItem(i: ItemPedidoPrint): ExtraPrint[] {
+  return (i.pedido_item_adicional ?? []).filter((e) => Number(e.quantidade) > 0);
+}
+
+function acompanhaDoItem(i: ItemPedidoPrint): AcompanhaPrint[] {
+  const snap = (i.pedido_item_acompanha ?? []).filter((a) => Number(a.quantidade) > 0 && (a.nome ?? '').trim());
+  if (snap.length) return snap;
+  const qtdProduto = Math.max(0, Math.floor(Number(i.quantidade) || 0));
+  const out: AcompanhaPrint[] = [];
+  for (const row of i.produtos?.produto_itens_acompanha ?? []) {
+    const item = row.itens_acompanha;
+    if (!item || item.ativo === false || !(item.nome ?? '').trim()) continue;
+    const porUnidade = Math.max(1, Math.floor(Number(row.quantidade) || 1));
+    out.push({ nome: item.nome, quantidade: porUnidade * qtdProduto });
+  }
+  return out;
+}
+
+function textoAcompanha(itens: AcompanhaPrint[]): string {
+  return itens
+    .map((a) => {
+      const q = Math.max(0, Math.floor(Number(a.quantidade) || 0));
+      const nome = (a.nome ?? '').trim();
+      return q > 1 ? `${q} ${nome}` : nome;
+    })
+    .filter(Boolean)
+    .join(', ');
+}
+
+function valorLinhaItem(i: ItemPedidoPrint): number {
+  const extras = extrasDoItem(i);
+  return (i.quantidade || 0) * Number(i.valor_unitario || 0)
+    + extras.reduce((s, e) => s + Number(e.quantidade || 0) * Number(e.valor_unitario || 0), 0);
+}
+
+function bodyTabelaItens(itens: ItemPedidoPrint[]): string[][] {
+  return itens.flatMap((i) => {
+    const extras = extrasDoItem(i);
+    const qtd = i.quantidade || 0;
+    const unit = Number(i.valor_unitario || 0);
+    const nome = `${(i.produtos?.nome || i.produtos?.descricao) ?? '-'}${i.observacao ? ` (${i.observacao})` : ''}`;
+    const rows: string[][] = [[
+      i.produtos?.codigo ?? '-',
+      nome,
+      String(qtd),
+      unit.toFixed(2),
+      (qtd * unit).toFixed(2),
+    ]];
+    const acompanha = acompanhaDoItem(i);
+    if (acompanha.length) {
+      rows.push(['', `Acompanha: ${textoAcompanha(acompanha)}`, '', '', '']);
+    }
+    for (const e of extras) {
+      const q = Number(e.quantidade) || 0;
+      const vu = Number(e.valor_unitario) || 0;
+      rows.push(['', `+ ${q}x ${e.nome ?? ''}`, String(q), vu.toFixed(2), (q * vu).toFixed(2)]);
+    }
+    return rows;
+  });
+}
+
+function bodyTabelaConta(itens: ItemConta[]): string[][] {
+  return itens.flatMap((i) => {
+    const rows: string[][] = [[
+      i.codigo,
+      i.descricao,
+      String(i.quantidade),
+      (i.quantidade > 0 ? i.valor / i.quantidade : 0).toFixed(2),
+      i.valor.toFixed(2),
+    ]];
+    if (i.acompanha?.trim()) {
+      rows.push(['', `Acompanha: ${i.acompanha.trim()}`, '', '', '']);
+    }
+    return rows;
+  });
+}
 
 const TABLE_STYLES = {
   headStyles: {
@@ -155,6 +249,15 @@ const TABLE_STYLES = {
     2: { cellWidth: 9, halign: 'center' as const },
     3: { cellWidth: 14, halign: 'center' as const },
     4: { cellWidth: 14, halign: 'center' as const },
+  },
+  didParseCell: (data: CellHookData) => {
+    if (data.section !== 'body') return;
+    const raw = data.row.raw;
+    const prod = Array.isArray(raw) ? String(raw[1] ?? '') : '';
+    if (!prod.startsWith('Acompanha')) return;
+    data.cell.styles.fontSize = 7;
+    data.cell.styles.fontStyle = 'italic';
+    if (data.column.index === 1) data.cell.styles.halign = 'left';
   },
 };
 
@@ -234,13 +337,7 @@ export async function printContaMesa(opts: {
   autoTable(doc, {
     startY: y,
     head: [['Cod', 'Produto', 'Qtd', 'Valor unit.', 'Valor']],
-    body: opts.itens.map((i) => [
-      i.codigo,
-      i.descricao,
-      String(i.quantidade),
-      (i.quantidade > 0 ? i.valor / i.quantidade : 0).toFixed(2),
-      i.valor.toFixed(2),
-    ]),
+    body: bodyTabelaConta(opts.itens),
     margin: { left: MARGIN_MM, right: MARGIN_MM },
     tableWidth: CONTENT_WIDTH,
     ...TABLE_STYLES,
@@ -372,13 +469,7 @@ export async function printContaViagem(opts: {
   autoTable(doc, {
     startY: y,
     head: [['Cod', 'Produto', 'Qtd', 'Valor unit.', 'Valor']],
-    body: opts.itens.map((i) => [
-      i.codigo,
-      i.descricao,
-      String(i.quantidade),
-      (i.quantidade > 0 ? i.valor / i.quantidade : 0).toFixed(2),
-      i.valor.toFixed(2),
-    ]),
+    body: bodyTabelaConta(opts.itens),
     margin: { left: MARGIN_MM, right: MARGIN_MM },
     tableWidth: CONTENT_WIDTH,
     ...TABLE_STYLES,
@@ -411,12 +502,7 @@ export async function printPedido(
     desconto?: number;
     taxa_entrega?: number;
     comandas?: { nome_cliente?: string };
-    pedido_itens?: Array<{
-      quantidade: number;
-      valor_unitario: number;
-      observacao?: string;
-      produtos?: { codigo?: string; nome?: string; descricao?: string };
-    }>;
+    pedido_itens?: ItemPedidoPrint[];
   },
   tituloSuffix: string
 ) {
@@ -472,7 +558,7 @@ export async function printPedido(
   y += CLIENTE_INFO_LINE_MM;
 
   const itens = pedido.pedido_itens ?? [];
-  const subtotal = itens.reduce((s, i) => s + (i.quantidade || 0) * Number(i.valor_unitario || 0), 0);
+  const subtotal = itens.reduce((s, i) => s + valorLinhaItem(i), 0);
   const desconto = Number(pedido.desconto ?? 0);
   const taxa = Number(pedido.taxa_entrega ?? 0);
   const total = Math.max(0, subtotal - desconto + taxa);
@@ -480,18 +566,7 @@ export async function printPedido(
   autoTable(doc, {
     startY: y,
     head: [['Cod', 'Produto', 'Qtd', 'Valor unit.', 'Valor']],
-    body: itens.map((i) => {
-      const qtd = i.quantidade || 0;
-      const unit = Number(i.valor_unitario || 0);
-      const valor = qtd * unit;
-      return [
-        (i.produtos?.codigo ?? '-'),
-        `${(i.produtos?.nome || i.produtos?.descricao) ?? '-'}${i.observacao ? ` (${i.observacao})` : ''}`,
-        String(qtd),
-        (qtd > 0 ? valor / qtd : 0).toFixed(2),
-        valor.toFixed(2),
-      ];
-    }),
+    body: bodyTabelaItens(itens),
     margin: { left: MARGIN_MM, right: MARGIN_MM },
     tableWidth: CONTENT_WIDTH,
     ...TABLE_STYLES,
@@ -513,12 +588,7 @@ type PedidoParaImpressao = {
   comandas?: { nome_cliente?: string };
   desconto?: number;
   taxa_entrega?: number;
-  pedido_itens?: Array<{
-    quantidade: number;
-    valor_unitario: number;
-    observacao?: string;
-    produtos?: { codigo?: string; nome?: string; descricao?: string };
-  }>;
+  pedido_itens?: ItemPedidoPrint[];
 };
 
 /** Imprime vários pedidos em um único comprovante, unificados. tituloContexto ex.: "Mesa 2", "Viagem". */
@@ -562,7 +632,7 @@ export async function printPedidosUnificados(pedidos: PedidoParaImpressao[], tit
     y += 6;
 
     const itens = pedido.pedido_itens ?? [];
-    const subtotal = itens.reduce((s, i) => s + (i.quantidade || 0) * Number(i.valor_unitario || 0), 0);
+    const subtotal = itens.reduce((s, i) => s + valorLinhaItem(i), 0);
     const desconto = Number(pedido.desconto ?? 0);
     const taxa = Number(pedido.taxa_entrega ?? 0);
     const total = Math.max(0, subtotal - desconto + taxa);
@@ -572,18 +642,7 @@ export async function printPedidosUnificados(pedidos: PedidoParaImpressao[], tit
     autoTable(doc, {
       startY: y,
       head: [['Cod', 'Produto', 'Qtd', 'Valor unit.', 'Valor']],
-      body: itens.map((i) => {
-        const qtd = i.quantidade || 0;
-        const unit = Number(i.valor_unitario || 0);
-        const valor = qtd * unit;
-        return [
-          (i.produtos?.codigo ?? '-'),
-          `${(i.produtos?.nome || i.produtos?.descricao) ?? '-'}${i.observacao ? ` (${i.observacao})` : ''}`,
-          String(qtd),
-          (qtd > 0 ? valor / qtd : 0).toFixed(2),
-          valor.toFixed(2),
-        ];
-      }),
+      body: bodyTabelaItens(itens),
       margin: { left: MARGIN_MM, right: MARGIN_MM },
       tableWidth: CONTENT_WIDTH,
       ...TABLE_STYLES,
@@ -617,12 +676,7 @@ export async function printPedidoEntrega(pedido: {
   observacoes?: string;
   desconto?: number;
   taxa_entrega?: number;
-  pedido_itens?: Array<{
-    quantidade: number;
-    valor_unitario: number;
-    observacao?: string;
-    produtos?: { codigo?: string; nome?: string; descricao?: string };
-  }>;
+  pedido_itens?: ItemPedidoPrint[];
 }) {
   const printTarget = createPrintTarget();
   const doc = createDoc();
@@ -674,7 +728,7 @@ export async function printPedidoEntrega(pedido: {
   y += CLIENTE_INFO_LINE_MM;
 
   const itens = pedido.pedido_itens ?? [];
-  const subtotal = itens.reduce((s, i) => s + (i.quantidade || 0) * Number(i.valor_unitario || 0), 0);
+  const subtotal = itens.reduce((s, i) => s + valorLinhaItem(i), 0);
   const desconto = Number(pedido.desconto ?? 0);
   const taxa = Number(pedido.taxa_entrega ?? 0);
   const total = Math.max(0, subtotal - desconto + taxa);
@@ -682,18 +736,7 @@ export async function printPedidoEntrega(pedido: {
   autoTable(doc, {
     startY: y,
     head: [['Cod', 'Produto', 'Qtd', 'Valor unit.', 'Valor']],
-    body: itens.map((i) => {
-      const qtd = i.quantidade || 0;
-      const unit = Number(i.valor_unitario || 0);
-      const valor = qtd * unit;
-      return [
-        (i.produtos?.codigo ?? '-'),
-        `${(i.produtos?.nome || i.produtos?.descricao) ?? '-'}${i.observacao ? ` (${i.observacao})` : ''}`,
-        String(qtd),
-        (qtd > 0 ? valor / qtd : 0).toFixed(2),
-        valor.toFixed(2),
-      ];
-    }),
+    body: bodyTabelaItens(itens),
     margin: { left: MARGIN_MM, right: MARGIN_MM },
     tableWidth: CONTENT_WIDTH,
     ...TABLE_STYLES,

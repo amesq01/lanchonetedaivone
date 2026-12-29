@@ -9,6 +9,7 @@ import type { ProdutoWithCategorias } from '../../types/database';
 import type { Categoria } from '../../types/database';
 import { precoBase, precoVenda, emPromocaoPorOrigem, imagensProduto } from '../../types/database';
 import { getCart, type SavedItem } from './Carrinho';
+import { acompanhamentosDoProduto, adicionaisDoProduto, linhaAcompanha, qtdAcompanhaTotal, totalAdicionaisCarrinho } from '../../lib/complementos';
 import { CopaBrasilHeaderBg } from '../../components/loja/CopaBrasilHeaderBg';
 import { isTemaCopaMundialAtivo } from '../../lib/temaCopa';
 import { useLojaConfig } from '../../contexts/LojaConfigContext';
@@ -167,10 +168,32 @@ export default function LojaOnline() {
   }
 
   function openModal(produto: ProdutoWithCategorias) {
-    if (!produtoIndisponivelNoCardapio(produto) && (qtyByProd[produto.id] ?? 0) === 0) {
-      updateQtyInCart(produto, quantidadeMinimaLoja(produto));
-    }
     setModalProduto(produto);
+  }
+
+  function addToCartFromModal(produto: ProdutoWithCategorias, quantidade: number, extras: Record<string, number>) {
+    const extrasArr = Object.entries(extras)
+      .filter(([, q]) => q > 0)
+      .map(([adicional_id, qtd]) => ({ adicional_id, quantidade: qtd }));
+    const cart = getCart();
+    const exist = cart.find((x) => x.produto_id === produto.id);
+    const min = quantidadeMinimaLoja(produto);
+    if (produtoIndisponivelNoCardapio(produto)) return;
+    const qty = quantidade > 0 && quantidade < min ? min : quantidade;
+    if (qty <= 0) {
+      saveCart(cart.filter((x) => x.produto_id !== produto.id));
+      setQtyByProd((prev) => ({ ...prev, [produto.id]: 0 }));
+    } else if (exist) {
+      exist.quantidade = qty;
+      exist.adicionais = extrasArr;
+      saveCart(cart);
+      setQtyByProd((prev) => ({ ...prev, [produto.id]: qty }));
+    } else {
+      cart.push({ produto_id: produto.id, quantidade: qty, observacao: '', adicionais: extrasArr });
+      saveCart(cart);
+      setQtyByProd((prev) => ({ ...prev, [produto.id]: qty }));
+    }
+    setCartCount(getCart().reduce((s, i) => s + i.quantidade, 0));
   }
 
   const promocoesCategoriaId = categorias.find((c) => c.nome.toUpperCase() === 'PROMOÇÕES')?.id ?? null;
@@ -324,7 +347,10 @@ export default function LojaOnline() {
             key={modalProduto.id}
             produto={modalProduto}
             qtyInCart={qtyByProd[modalProduto.id] ?? 0}
-            onQtyChange={(novaQty) => updateQtyInCart(modalProduto, novaQty)}
+            onAdd={(qty, extras) => {
+              addToCartFromModal(modalProduto, qty, extras);
+              setModalProduto(null);
+            }}
             onClose={() => setModalProduto(null)}
           />
         )}
@@ -340,27 +366,41 @@ export default function LojaOnline() {
 function ModalProduto({
   produto,
   qtyInCart,
-  onQtyChange,
+  onAdd,
   onClose,
 }: {
   produto: ProdutoWithCategorias;
   qtyInCart: number;
-  onQtyChange: (novaQty: number) => void;
+  onAdd: (qty: number, extras: Record<string, number>) => void;
   onClose: () => void;
 }) {
   const preco = precoVenda(produto, 'online');
   const emPromo = emPromocaoPorOrigem(produto, 'online');
-  const qty = Math.max(0, qtyInCart);
   const minQty = quantidadeMinimaLoja(produto);
   const indisponivel = produtoIndisponivelNoCardapio(produto);
   const fotos = imagensProduto(produto);
   const [idx, setIdx] = useState(0);
+  const [qty, setQty] = useState(() => (qtyInCart > 0 ? qtyInCart : minQty));
   const indice = Math.min(idx, Math.max(0, fotos.length - 1));
   const urlAtual = fotos[indice];
+  const acompanha = acompanhamentosDoProduto(produto);
+  const adicionais = adicionaisDoProduto(produto);
+  const [extras, setExtras] = useState<Record<string, number>>(() => {
+    const o: Record<string, number> = {};
+    for (const a of getCart().find((x) => x.produto_id === produto.id)?.adicionais ?? []) {
+      o[a.adicional_id] = a.quantidade;
+    }
+    return o;
+  });
+
+  const extrasLista = Object.entries(extras).map(([adicional_id, quantidade]) => ({ adicional_id, quantidade }));
+  const extrasTotal = totalAdicionaisCarrinho(extrasLista, adicionais);
+  const totalLinha = preco * qty + extrasTotal;
+  const podeAdicionar = !indisponivel && qty >= minQty;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50" onClick={onClose} role="dialog" aria-modal="true" aria-labelledby="modal-produto-titulo">
-      <div className="bg-white rounded-2xl shadow-xl max-w-[420px] w-full max-h-[90vh] overflow-hidden flex flex-col" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/50" onClick={onClose} role="dialog" aria-modal="true" aria-labelledby="modal-produto-titulo">
+      <div className="bg-white rounded-2xl shadow-xl max-w-[420px] w-full h-[90vh] overflow-hidden flex flex-col" onClick={(e) => e.stopPropagation()}>
         <div className="relative flex-shrink-0">
           <button type="button" onClick={onClose} className="absolute top-3 right-3 z-10 w-10 h-10 rounded-full bg-white/90 hover:bg-white shadow flex items-center justify-center text-stone-600 hover:text-stone-800" aria-label="Fechar">
             <X className="w-5 h-5" />
@@ -393,42 +433,73 @@ function ModalProduto({
           {produto.ingredientes && (
             <p className="mt-3 text-sm text-stone-600"><span className="font-medium text-stone-700">Ingredientes:</span> {produto.ingredientes}</p>
           )}
-          {produto.acompanhamentos && (
-            <p className="mt-1 text-sm text-stone-600"><span className="font-medium text-stone-700">Acompanhamentos:</span> {produto.acompanhamentos}</p>
+          {acompanha.length > 0 && (
+            <p className="mt-3 text-sm text-stone-600">
+              <span className="font-medium text-stone-700">Acompanha{qty > 1 ? ` (${qty} un.)` : ''}:</span>{' '}
+              {acompanha.map(({ item, quantidade }) => linhaAcompanha(item.nome, qtdAcompanhaTotal(quantidade, Math.max(1, qty)))).join(', ')}
+            </p>
+          )}
+          {adicionais.length > 0 && (
+            <div className="mt-4">
+              <p className="rounded-lg bg-amber-100 px-3 py-1.5 text-sm font-semibold text-amber-900">Adicionais</p>
+              <ul className="mt-1 space-y-1.5">
+                {adicionais.map(({ item, quantidadePadrao }) => {
+                  const q = extras[item.id] ?? 0;
+                  return (
+                    <li key={item.id} className="flex items-center gap-2 text-sm text-stone-700">
+                      <span className="flex-1 min-w-0">
+                        {item.nome}
+                        <span className="text-xs text-stone-500"> · R$ {Number(item.valor).toFixed(2)}</span>
+                      </span>
+                      <button type="button" onClick={() => setExtras({ ...extras, [item.id]: Math.max(0, q - quantidadePadrao) })} className="w-9 h-9 rounded-lg border border-stone-300 text-lg text-stone-700 disabled:opacity-40" disabled={q <= 0}>−</button>
+                      <span className="w-7 text-center font-medium">{q}</span>
+                      <button
+                        type="button"
+                        onClick={() => setExtras({ ...extras, [item.id]: q + quantidadePadrao })}
+                        className="w-9 h-9 rounded-lg border border-stone-300 text-lg text-stone-700"
+                        disabled={indisponivel}
+                      >+</button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
           )}
           {indisponivel && (
             <p className="mt-3 text-sm text-stone-700 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2">
               Este produto está indisponível no momento {produto.ativo === false ? '(inativo no cardápio)' : '(sem estoque)'}.
             </p>
           )}
-          <div className="mt-4 flex items-center gap-2">
+        </div>
+        <div className="flex-shrink-0 border-t border-stone-100 p-4 space-y-3">
+          <div className="flex items-center gap-2">
             <span className="text-sm font-medium text-stone-600">Quantidade:</span>
-            <button type="button" onClick={() => onQtyChange(Math.max(0, qty - 1))} className="w-9 h-9 rounded-lg border border-stone-300 text-stone-600 hover:bg-stone-50 font-medium disabled:opacity-50 disabled:cursor-not-allowed" disabled={qty <= 0}>−</button>
+            <button type="button" onClick={() => setQty((q) => Math.max(0, q - 1))} className="w-9 h-9 rounded-lg border border-stone-300 text-stone-600 hover:bg-stone-50 font-medium disabled:opacity-50 disabled:cursor-not-allowed" disabled={qty <= 0}>−</button>
             <span className="w-10 text-center font-semibold text-stone-800">{qty}</span>
-            <button type="button" onClick={() => onQtyChange(qty + 1)} className="w-9 h-9 rounded-lg border border-stone-300 text-stone-600 hover:bg-stone-50 font-medium disabled:opacity-50 disabled:cursor-not-allowed" disabled={indisponivel}>+</button>
+            <button type="button" onClick={() => setQty((q) => q + 1)} className="w-9 h-9 rounded-lg border border-stone-300 text-stone-600 hover:bg-stone-50 font-medium disabled:opacity-50 disabled:cursor-not-allowed" disabled={indisponivel}>+</button>
           </div>
           {minQty > 1 && (
-            <p className="mt-2 text-xs text-stone-500">Mínimo {minQty} unidades</p>
+            <p className="text-xs text-stone-500">Mínimo {minQty} unidades</p>
           )}
-          <div className="mt-4 flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <div className={emPromo ? 'flex flex-col' : 'font-semibold text-amber-600'}>
               {emPromo ? (
                 <>
                   <span className="text-xs text-stone-500">De: <span className="line-through text-stone-400 font-normal">R$ {precoBase(produto, 'online').toFixed(2)}</span></span>
-                  <span className="text-lg font-semibold text-amber-600">Por: R$ {preco.toFixed(2)}</span>
+                  <span className="text-lg font-semibold text-amber-600">Por: R$ {totalLinha.toFixed(2)}</span>
                 </>
               ) : (
-                <>R$ {preco.toFixed(2)}</>
+                <>R$ {totalLinha.toFixed(2)}</>
               )}
             </div>
             <button
               type="button"
-              onClick={(e) => { e.stopPropagation(); onClose(); }}
-              disabled={indisponivel}
+              onClick={(e) => { e.stopPropagation(); if (podeAdicionar) onAdd(qty, extras); }}
+              disabled={!podeAdicionar}
               className="flex-1 min-w-[140px] rounded-xl bg-amber-600 py-3 px-3 text-white font-semibold opacity-90 hover:opacity-100 hover:bg-amber-700 flex items-center justify-center gap-1.5 transition-opacity disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:opacity-50"
             >
               <ShoppingCart className="w-5 h-5" />
-              {indisponivel ? 'Indisponível' : 'Adicionar ao carrinho'}
+              {indisponivel ? 'Indisponível' : qtyInCart > 0 ? 'Atualizar carrinho' : 'Adicionar ao carrinho'}
             </button>
           </div>
         </div>
@@ -487,9 +558,14 @@ function CardProduto({
         <div className="flex min-h-0 flex-1 flex-col gap-1">
           <div className="font-medium text-stone-800 leading-tight line-clamp-2">{produto.nome || produto.descricao}</div>
           {produto.nome && produto.descricao ? <div className="text-sm text-stone-500 leading-tight line-clamp-1">{produto.descricao}</div> : null}
-          {/* Ingredientes e acompanhamentos: só a partir de sm (ocultos no mobile); no modal aparecem sempre */}
+          {/* Ingredientes e o que acompanha: só a partir de sm (ocultos no mobile); no modal aparecem sempre */}
           {produto.ingredientes ? <div className="hidden sm:block min-h-[1.25rem] text-xs text-stone-500 leading-tight line-clamp-2"><span className="font-medium text-stone-600">Ingredientes:</span> {produto.ingredientes}</div> : null}
-          {produto.acompanhamentos ? <div className="hidden sm:block min-h-[1.25rem] text-xs text-stone-500 leading-tight line-clamp-2"><span className="font-medium text-stone-600">Acompanhamentos:</span> {produto.acompanhamentos}</div> : null}
+          {acompanhamentosDoProduto(produto).length > 0 ? (
+            <div className="hidden sm:block min-h-[1.25rem] text-xs text-stone-500 leading-tight line-clamp-2">
+              <span className="font-medium text-stone-600">Acompanha:</span>{' '}
+              {acompanhamentosDoProduto(produto).map(({ item, quantidade }) => linhaAcompanha(item.nome, quantidade)).join(', ')}
+            </div>
+          ) : null}
         </div>
         <div className="flex flex-shrink-0 flex-col gap-2 pt-0 mt-1 sm:mt-1" onClick={(e) => e.stopPropagation()}>
           <div className="font-semibold text-amber-600">

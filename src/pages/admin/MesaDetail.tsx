@@ -194,20 +194,20 @@ export default function AdminMesaDetail() {
     const vManual = Math.max(0, Number(descontoManual) || 0);
     const desc = Math.min(sub, vCupom + vManual);
     const totalFinal = sub - desc;
-    type ItemConta = { codigo: string; descricao: string; quantidade: number; valor: number };
+    type ItemConta = { codigo: string; descricao: string; quantidade: number; valor: number; acompanha?: string };
     const itens: ItemConta[] = contaAtual
       ? isMesaViagem
         ? contaAtual.itens
         : (() => {
             const map = new Map<string, ItemConta>();
-            for (const i of contaAtual.itens) {
-              const key = `${i.codigo}|${i.descricao}`;
+            contaAtual.itens.forEach((i, idx) => {
+              const key = i.acompanha ? `${idx}|${i.codigo}|${i.descricao}` : `${i.codigo}|${i.descricao}`;
               const exist = map.get(key);
               if (exist) {
                 exist.quantidade += i.quantidade;
                 exist.valor += i.valor;
               } else map.set(key, { ...i });
-            }
+            });
             return Array.from(map.values());
           })()
       : [];

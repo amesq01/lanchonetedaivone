@@ -8,6 +8,7 @@ import type { SavedItem } from './Carrinho';
 import { getCupomAplicado } from './Carrinho';
 import { useLojaConfig } from '../../contexts/LojaConfigContext';
 import { quantidadeMinimaLoja } from '../../lib/produtoLoja';
+import { adicionaisDoProduto, totalAdicionaisCarrinho } from '../../lib/complementos';
 
 const CART_KEY = 'lanchonete_cart';
 const CLIENTE_KEY = 'lanchonete_cliente';
@@ -156,7 +157,11 @@ export default function LojaCheckout() {
 
   const byId: Record<string, number> = {};
   produtos.forEach((p) => { byId[p.id] = Number.isFinite(Number(p.valor)) ? Number(p.valor) : 0; });
-  const rawSubtotal = cart.reduce((s, i) => s + (byId[i.produto_id] ?? 0) * (i.quantidade || 0), 0);
+  const produtoCompletoPorId = Object.fromEntries(produtosCompletos.map((p) => [p.id, p]));
+  const rawSubtotal = cart.reduce((s, i) => {
+    const extras = totalAdicionaisCarrinho(i.adicionais, adicionaisDoProduto(produtoCompletoPorId[i.produto_id]));
+    return s + (byId[i.produto_id] ?? 0) * (i.quantidade || 0) + extras;
+  }, 0);
   const subtotal = Number.isFinite(rawSubtotal) ? rawSubtotal : 0;
   let rawDesconto = cupomValidado ? (subtotal * Number(cupomValidado.porcentagem)) / 100 : 0;
   if (cupomValidado?.valorMaximo != null) rawDesconto = Math.min(rawDesconto, cupomValidado.valorMaximo);
@@ -205,6 +210,7 @@ export default function LojaCheckout() {
         quantidade: i.quantidade,
         valor_unitario: byId[i.produto_id],
         observacao: i.observacao || undefined,
+        adicionais: i.adicionais?.filter((a) => a.quantidade > 0),
       }));
       if (itens.length === 0) throw new Error('Nenhum item válido no carrinho.');
 
@@ -226,7 +232,7 @@ export default function LojaCheckout() {
           tipo_entrega: tipoEntrega,
           observacoes: observacoes || undefined,
           cupom_codigo: cupomValidado ? cupomValidado.codigo : undefined,
-          itens: itens.map(({ produto_id, quantidade, observacao }) => ({ produto_id, quantidade, observacao })),
+          itens: itens.map(({ produto_id, quantidade, observacao, adicionais }) => ({ produto_id, quantidade, observacao, adicionais })),
         });
         localStorage.setItem(CLIENTE_KEY, JSON.stringify(dadosCliente));
         localStorage.removeItem(CART_KEY);

@@ -1,7 +1,8 @@
 import { supabase } from './supabase';
 import type { Database } from '../types/database';
-import type { OrigemPreco, ProdutoWithCategorias } from '../types/database';
+import type { ItemAdicional, ItemAcompanha, OrigemPreco, ProdutoWithCategorias } from '../types/database';
 import { precoVenda } from '../types/database';
+import { acompanhamentosDoProduto, adicionaisDoProduto, linhaAcompanha, qtdAcompanhaTotal } from './complementos';
 
 type ConfigKey = 'taxa_entrega' | 'quantidade_mesas';
 
@@ -587,20 +588,37 @@ export async function getTotalAPagarPedido(pedidoId: string): Promise<number> {
   return r.total;
 }
 
+function textoAcompanhaPedidoItem(i: {
+  quantidade?: number;
+  pedido_item_acompanha?: { nome?: string; quantidade?: number }[];
+  produtos?: ProdutoWithCategorias | null;
+}): string {
+  const snap = (i.pedido_item_acompanha ?? []).filter((a) => Number(a.quantidade) > 0 && (a.nome ?? '').trim());
+  if (snap.length) return snap.map((a) => linhaAcompanha(String(a.nome), Number(a.quantidade))).join(', ');
+  const fromProd = acompanhamentosDoProduto(i.produtos);
+  if (!fromProd.length) return '';
+  const qtd = Number(i.quantidade) || 0;
+  return fromProd.map(({ item, quantidade }) => linhaAcompanha(item.nome, qtdAcompanhaTotal(quantidade, qtd))).join(', ');
+}
+
 /** Itens e total de um pedido (para impressão de conta). Funciona para qualquer pedido (mesa, viagem, online). */
-export async function getTotalPedidoById(pedidoId: string): Promise<{ itens: { codigo: string; descricao: string; quantidade: number; valor: number }[]; total: number }> {
+export async function getTotalPedidoById(pedidoId: string): Promise<{ itens: { codigo: string; descricao: string; quantidade: number; valor: number; acompanha?: string }[]; total: number }> {
   const { data: ped } = await supabase.from('pedidos').select('desconto, taxa_entrega').eq('id', pedidoId).single();
   if (!ped) return { itens: [], total: 0 };
-  const { data: itensData } = await supabase.from('pedido_itens').select('*, produtos(codigo, descricao, nome)').eq('pedido_id', pedidoId);
+  const { data: itensData } = await supabase.from('pedido_itens').select('*, produtos(codigo, descricao, nome, produto_itens_acompanha(quantidade, itens_acompanha(nome, ativo))), pedido_item_acompanha(nome, quantidade), pedido_item_adicional(nome, quantidade, valor_unitario)').eq('pedido_id', pedidoId);
   const itens = (itensData ?? []) as any[];
-  const list: { codigo: string; descricao: string; quantidade: number; valor: number }[] = [];
+  const list: { codigo: string; descricao: string; quantidade: number; valor: number; acompanha?: string }[] = [];
   let subtotal = 0;
   for (const i of itens) {
     const prod = i.produtos;
     const descricao = (prod?.nome ?? prod?.descricao) ?? '';
     const codigo = prod?.codigo ?? '';
-    const valor = i.quantidade * Number(i.valor_unitario);
-    list.push({ codigo, descricao, quantidade: i.quantidade, valor });
+    const extras = (i.pedido_item_adicional ?? []) as { nome: string; quantidade: number; valor_unitario: number }[];
+    const extrasValor = extras.reduce((s, e) => s + Number(e.quantidade) * Number(e.valor_unitario), 0);
+    const valor = i.quantidade * Number(i.valor_unitario) + extrasValor;
+    const extraNomes = extras.filter((e) => e.quantidade > 0).map((e) => `${e.quantidade}x ${e.nome}`).join(', ');
+    const acompanha = textoAcompanhaPedidoItem(i);
+    list.push({ codigo, descricao: extraNomes ? `${descricao} (${extraNomes})` : descricao, quantidade: i.quantidade, valor, ...(acompanha ? { acompanha } : {}) });
     subtotal += valor;
   }
   const desconto = Number((ped as any).desconto ?? 0);
@@ -612,7 +630,7 @@ export async function getTotalPedidoById(pedidoId: string): Promise<{ itens: { c
 export async function getComandaWithPedidos(comandaId: string) {
   const { data: comanda } = await supabase.from('comandas').select('*, profiles(nome)').eq('id', comandaId).maybeSingle();
   if (!comanda) return null;
-  const { data: pedidos } = await supabase.from('pedidos').select('*, pedido_itens(*, produtos(*))').eq('comanda_id', comandaId).order('created_at', { ascending: false });
+  const { data: pedidos } = await supabase.from('pedidos').select('*, pedido_itens(*, produtos(*, produto_itens_acompanha(quantidade, itens_acompanha(*))), pedido_item_acompanha(*), pedido_item_adicional(*))').eq('comanda_id', comandaId).order('created_at', { ascending: false });
   return { comanda, pedidos: pedidos ?? [] };
 }
 
@@ -652,27 +670,90 @@ export async function getProdutosEstoqueBaixo(limite = ESTOQUE_BAIXO_LIMITE): Pr
   );
 }
 
+const PRODUTOS_SELECT =
+  '*, produto_categorias(categoria_id, categorias(id, nome)), produto_itens_acompanha(quantidade, itens_acompanha(*)), produto_itens_adicional(quantidade, itens_adicional(*))';
+
+/** Se ativoOnly, só produtos em venda: ativos, não arquivados e com estoque. */
 export async function getProdutos(ativoOnly = false): Promise<ProdutoWithCategorias[]> {
   let q = supabase
     .from('produtos')
-    .select('*, produto_categorias(categoria_id, categorias(id, nome))')
+    .select(PRODUTOS_SELECT)
     .order('codigo');
   if (ativoOnly) {
-    q = q.eq('ativo', true).gt('quantidade', 0);
+    q = q.eq('ativo', true).eq('visivel_loja_online', true).gt('quantidade', 0);
   }
   const { data, error } = await q;
   if (error) throw error;
   return (data ?? []) as ProdutoWithCategorias[];
 }
 
-/** Catálogo da loja online: todos os produtos (ativos/inativos, qualquer estoque) para exibir indisponível. Requer RLS `Produtos public read` com USING (true). */
+/** Catálogo da loja online: produtos marcados como visíveis (ativos/inativos, qualquer estoque) para exibir indisponível. */
 export async function getProdutosLojaOnline(): Promise<ProdutoWithCategorias[]> {
   const { data, error } = await supabase
     .from('produtos')
-    .select('*, produto_categorias(categoria_id, categorias(id, nome))')
+    .select(PRODUTOS_SELECT)
+    .eq('visivel_loja_online', true)
     .order('codigo');
   if (error) throw error;
   return (data ?? []) as ProdutoWithCategorias[];
+}
+
+export async function getItensAcompanha(): Promise<ItemAcompanha[]> {
+  const { data, error } = await supabase.from('itens_acompanha').select('*').order('codigo');
+  if (error) throw error;
+  return (data ?? []) as ItemAcompanha[];
+}
+
+export async function saveItemAcompanha(payload: { id?: string; nome: string; ativo: boolean }) {
+  const nome = payload.nome.trim();
+  if (!nome) throw new Error('Informe o nome.');
+  const now = new Date().toISOString();
+  if (payload.id) {
+    const { error } = await (supabase as any).from('itens_acompanha').update({
+      nome,
+      ativo: payload.ativo,
+      updated_at: now,
+    }).eq('id', payload.id);
+    if (error) throw error;
+    return;
+  }
+  const { error } = await (supabase as any).from('itens_acompanha').insert({ nome, ativo: payload.ativo });
+  if (error) throw error;
+}
+
+export async function deleteItemAcompanha(id: string) {
+  const { error } = await supabase.from('itens_acompanha').delete().eq('id', id);
+  if (error) throw error;
+}
+
+export async function getItensAdicional(): Promise<ItemAdicional[]> {
+  const { data, error } = await supabase.from('itens_adicional').select('*').order('codigo');
+  if (error) throw error;
+  return (data ?? []) as ItemAdicional[];
+}
+
+export async function saveItemAdicional(payload: { id?: string; nome: string; valor: number; ativo: boolean }) {
+  const nome = payload.nome.trim();
+  if (!nome) throw new Error('Informe o nome.');
+  const valor = Math.max(0, Number(payload.valor) || 0);
+  const now = new Date().toISOString();
+  if (payload.id) {
+    const { error } = await (supabase as any).from('itens_adicional').update({
+      nome,
+      valor,
+      ativo: payload.ativo,
+      updated_at: now,
+    }).eq('id', payload.id);
+    if (error) throw error;
+    return;
+  }
+  const { error } = await (supabase as any).from('itens_adicional').insert({ nome, valor, ativo: payload.ativo });
+  if (error) throw error;
+}
+
+export async function deleteItemAdicional(id: string) {
+  const { error } = await supabase.from('itens_adicional').delete().eq('id', id);
+  if (error) throw error;
 }
 
 /** Salva produto (insert ou update) e sincroniza categorias em produto_categorias. */
@@ -682,11 +763,12 @@ export async function saveProduto(payload: {
   nome: string | null;
   descricao: string;
   ingredientes: string | null;
-  acompanhamentos: string | null;
+  acompanhamentos?: string | null;
   valor: number;
   quantidade: number;
   quantidade_minima: number;
   ativo: boolean;
+  visivel_loja_online: boolean;
   imagem_url: string | null;
   imagens?: string[];
   vai_para_cozinha: boolean;
@@ -696,8 +778,10 @@ export async function saveProduto(payload: {
   em_promocao_na_casa: boolean;
   valor_promocional_na_casa: number | null;
   categoria_ids: string[];
+  acompanha?: { item_id: string; quantidade: number }[];
+  adicionais?: { item_id: string; quantidade: number }[];
 }) {
-  const { categoria_ids, ...prod } = payload;
+  const { categoria_ids, acompanha, adicionais, ...prod } = payload;
   const imagens = prod.imagens ?? [];
   const imagem_url = imagens.length > 0 ? imagens[0] : (prod.imagem_url ?? null);
   const row = {
@@ -719,6 +803,22 @@ export async function saveProduto(payload: {
   if (categoria_ids.length > 0) {
     await (supabase as any).from('produto_categorias').insert(categoria_ids.map((categoria_id) => ({ produto_id: produtoId, categoria_id })));
   }
+  if (acompanha) {
+    await (supabase as any).from('produto_itens_acompanha').delete().eq('produto_id', produtoId);
+    if (acompanha.length > 0) {
+      await (supabase as any).from('produto_itens_acompanha').insert(
+        acompanha.map((a) => ({ produto_id: produtoId, item_id: a.item_id, quantidade: Math.max(1, Math.floor(a.quantidade) || 1) })),
+      );
+    }
+  }
+  if (adicionais) {
+    await (supabase as any).from('produto_itens_adicional').delete().eq('produto_id', produtoId);
+    if (adicionais.length > 0) {
+      await (supabase as any).from('produto_itens_adicional').insert(
+        adicionais.map((a) => ({ produto_id: produtoId, item_id: a.item_id, quantidade: Math.max(1, Math.floor(a.quantidade) || 1) })),
+      );
+    }
+  }
 }
 
 /** Atualiza apenas o campo ativo do produto. */
@@ -726,6 +826,15 @@ export async function updateProdutoAtivo(produtoId: string, ativo: boolean): Pro
   const { error } = await (supabase as any)
     .from('produtos')
     .update({ ativo, updated_at: new Date().toISOString() })
+    .eq('id', produtoId);
+  if (error) throw error;
+}
+
+/** Arquiva (false) ou restaura (true) o produto na venda (loja, mesa e viagem). */
+export async function updateProdutoVisivelLojaOnline(produtoId: string, visivel: boolean): Promise<void> {
+  const { error } = await (supabase as any)
+    .from('produtos')
+    .update({ visivel_loja_online: visivel, updated_at: new Date().toISOString() })
     .eq('id', produtoId);
   if (error) throw error;
 }
@@ -762,7 +871,7 @@ export async function deleteProduto(produtoId: string): Promise<void> {
 async function fetchProdutosParaPreco(ids: string[]): Promise<Map<string, ProdutoWithCategorias>> {
   const uniq = [...new Set(ids)];
   if (!uniq.length) return new Map();
-  const { data, error } = await supabase.from('produtos').select('*').in('id', uniq);
+  const { data, error } = await supabase.from('produtos').select(PRODUTOS_SELECT).in('id', uniq);
   if (error) throw error;
   const map = new Map<string, ProdutoWithCategorias>();
   for (const p of (data ?? []) as ProdutoWithCategorias[]) {
@@ -855,7 +964,16 @@ export async function createPedidoPresencial(
   }).select().single();
   if (e1) throw e1;
   const ped = pedido as { id: string };
-  await (supabase as any).from('pedido_itens').insert(itens.map((i) => ({ pedido_id: ped.id, produto_id: i.produto_id, quantidade: i.quantidade, valor_unitario: i.valor_unitario, observacao: i.observacao ?? null })));
+  const { data: insertedItens, error: eItens } = await (supabase as any)
+    .from('pedido_itens')
+    .insert(itens.map((i) => ({ pedido_id: ped.id, produto_id: i.produto_id, quantidade: i.quantidade, valor_unitario: i.valor_unitario, observacao: i.observacao ?? null })))
+    .select('id, produto_id, quantidade');
+  if (eItens) throw eItens;
+  await persistirComplementosPedidoItens(
+    (insertedItens ?? []) as { id: string; produto_id: string; quantidade: number }[],
+    itens,
+    produtosPorId,
+  );
   return pedido;
 }
 
@@ -887,7 +1005,16 @@ export async function createPedidoViagem(
   const { data: pedido, error: e1 } = await (supabase as any).from('pedidos').insert(payload).select().single();
   if (e1) throw e1;
   const ped = pedido as { id: string };
-  await (supabase as any).from('pedido_itens').insert(itens.map((i) => ({ pedido_id: ped.id, produto_id: i.produto_id, quantidade: i.quantidade, valor_unitario: i.valor_unitario, observacao: i.observacao ?? null })));
+  const { data: insertedItens, error: eItens } = await (supabase as any)
+    .from('pedido_itens')
+    .insert(itens.map((i) => ({ pedido_id: ped.id, produto_id: i.produto_id, quantidade: i.quantidade, valor_unitario: i.valor_unitario, observacao: i.observacao ?? null })))
+    .select('id, produto_id, quantidade');
+  if (eItens) throw eItens;
+  await persistirComplementosPedidoItens(
+    (insertedItens ?? []) as { id: string; produto_id: string; quantidade: number }[],
+    itens,
+    produtosPorId,
+  );
   return { pedido, comanda };
 }
 
@@ -917,7 +1044,7 @@ export async function updatePedidoStatus(
 }
 
 export async function getPedidosByComanda(comandaId: string) {
-  const { data } = await supabase.from('pedidos').select('*, pedido_itens(*, produtos(*)), comandas(profiles(nome))').eq('comanda_id', comandaId).order('created_at', { ascending: false });
+  const { data } = await supabase.from('pedidos').select('*, pedido_itens(*, produtos(*, produto_itens_acompanha(quantidade, itens_acompanha(*))), pedido_item_acompanha(*), pedido_item_adicional(*)), comandas(profiles(nome))').eq('comanda_id', comandaId).order('created_at', { ascending: false });
   return (data ?? []) as any[];
 }
 
@@ -983,7 +1110,7 @@ export async function updatePedidoItens(
 }
 
 const SELECT_PEDIDOS_COZINHA_KANBAN =
-  'id, numero, status, origem, tipo_entrega, cliente_nome, observacoes, encerrado_em, updated_at, aceito_em, created_at, comanda_id, lancado_pelo_admin, pedido_itens(id, quantidade, observacao, cozinha_preparado, produtos(id, nome, descricao, vai_para_cozinha)), comandas(nome_cliente, mesa_id, mesas(numero, nome), profiles(nome))';
+  'id, numero, status, origem, tipo_entrega, cliente_nome, observacoes, encerrado_em, updated_at, aceito_em, created_at, comanda_id, lancado_pelo_admin, pedido_itens(id, quantidade, observacao, cozinha_preparado, produtos(id, nome, descricao, vai_para_cozinha, produto_itens_acompanha(quantidade, itens_acompanha(nome, ativo))), pedido_item_acompanha(nome, quantidade), pedido_item_adicional(nome, quantidade)), comandas(nome_cliente, mesa_id, mesas(numero, nome), profiles(nome))';
 
 /** Cozinha: marca item como preparado (só com pedido em em_preparacao). */
 export async function setPedidoItemCozinhaPreparado(pedidoItemId: string, preparado: boolean) {
@@ -1054,7 +1181,7 @@ export async function getPedidosViagemAbertos() {
   if (!comandaIds.length) return [];
   const { data } = await supabase
     .from('pedidos')
-    .select('*, pedido_itens(*, produtos(*)), comandas(nome_cliente, telefone, aberta, atendente_id, profiles(nome))')
+    .select('*, pedido_itens(*, produtos(*, produto_itens_acompanha(quantidade, itens_acompanha(*))), pedido_item_acompanha(*), pedido_item_adicional(*)), comandas(nome_cliente, telefone, aberta, atendente_id, profiles(nome))')
     .in('comanda_id', comandaIds)
     .neq('status', 'cancelado')
     .order('created_at', { ascending: false });
@@ -1125,7 +1252,7 @@ export async function getPedidosViagemEncerradosHoje() {
   const { desde, ate } = hojeBrasiliaUTC();
   const { data } = await supabase
     .from('pedidos')
-    .select('*, pedido_itens(*, produtos(*)), comandas(nome_cliente, telefone, aberta, atendente_id, profiles(nome))')
+    .select('*, pedido_itens(*, produtos(*, produto_itens_acompanha(quantidade, itens_acompanha(*))), pedido_item_acompanha(*), pedido_item_adicional(*)), comandas(nome_cliente, telefone, aberta, atendente_id, profiles(nome))')
     .in('comanda_id', comandaIds)
     .eq('status', 'finalizado')
     .not('encerrado_em', 'is', null)
@@ -1223,11 +1350,13 @@ export async function getPedidosPresencialEncerradosHoje() {
   return (data ?? []) as any[];
 }
 
+const PEDIDOS_ONLINE_SELECT = '*, pedido_itens(*, produtos(*, produto_itens_acompanha(quantidade, itens_acompanha(*))), pedido_item_acompanha(*), pedido_item_adicional(*))';
+
 export async function getPedidosOnlinePendentes() {
   const { desde, ate } = ultimas12HorasUTC();
   const { data } = await supabase
     .from('pedidos')
-    .select('*, pedido_itens(*, produtos(*))')
+    .select(PEDIDOS_ONLINE_SELECT)
     .eq('origem', 'online')
     .eq('status', 'aguardando_aceite')
     .gte('created_at', desde)
@@ -1240,7 +1369,7 @@ export async function getPedidosOnlineAguardandoPagamento() {
   const { desde, ate } = ultimas12HorasUTC();
   const { data } = await supabase
     .from('pedidos')
-    .select('*, pedido_itens(*, produtos(*))')
+    .select(PEDIDOS_ONLINE_SELECT)
     .eq('origem', 'online')
     .eq('status', 'aguardando_pagamento')
     .gte('created_at', desde)
@@ -1253,7 +1382,7 @@ export async function getPedidosOnlineTodos() {
   const { desde, ate } = ultimas12HorasUTC();
   const { data } = await supabase
     .from('pedidos')
-    .select('*, pedido_itens(*, produtos(*))')
+    .select(PEDIDOS_ONLINE_SELECT)
     .eq('origem', 'online')
     .neq('status', 'cancelado')
     .gte('created_at', desde)
@@ -1264,7 +1393,7 @@ export async function getPedidosOnlineTodos() {
 
 export async function getPedidosOnlineEncerradosHoje() {
   const { desde, ate } = hojeBrasiliaUTC();
-  const { data } = await supabase.from('pedidos').select('*, pedido_itens(*, produtos(*))').eq('origem', 'online').eq('status', 'finalizado').not('encerrado_em', 'is', null).gte('encerrado_em', desde).lte('encerrado_em', ate).order('encerrado_em', { ascending: false });
+  const { data } = await supabase.from('pedidos').select(PEDIDOS_ONLINE_SELECT).eq('origem', 'online').eq('status', 'finalizado').not('encerrado_em', 'is', null).gte('encerrado_em', desde).lte('encerrado_em', ate).order('encerrado_em', { ascending: false });
   return (data ?? []) as any[];
 }
 
@@ -1273,7 +1402,7 @@ async function getPedidosOnlineEncerradosUltimas12h() {
   const { desde, ate } = ultimas12HorasUTC();
   const { data } = await supabase
     .from('pedidos')
-    .select('*, pedido_itens(*, produtos(*))')
+    .select(PEDIDOS_ONLINE_SELECT)
     .eq('origem', 'online')
     .eq('status', 'finalizado')
     .not('encerrado_em', 'is', null)
@@ -1416,6 +1545,49 @@ export async function updatePedidoOnlineCliente(
   if (error) throw error;
 }
 
+async function persistirComplementosPedidoItens(
+  inserted: { id: string; produto_id: string; quantidade: number }[],
+  source: { produto_id: string; quantidade: number; adicionais?: { adicional_id: string; quantidade: number }[] }[],
+  produtosPorId: Map<string, ProdutoWithCategorias>,
+) {
+  const used = new Set<string>();
+  const acompRows: { pedido_item_id: string; codigo: string; nome: string; quantidade: number }[] = [];
+  const adicRows: { pedido_item_id: string; codigo: string; nome: string; quantidade: number; valor_unitario: number }[] = [];
+  for (const src of source) {
+    const row = inserted.find((r) => r.produto_id === src.produto_id && r.quantidade === src.quantidade && !used.has(r.id));
+    if (!row) continue;
+    used.add(row.id);
+    const prod = produtosPorId.get(src.produto_id);
+    for (const a of acompanhamentosDoProduto(prod)) {
+      const qtd = qtdAcompanhaTotal(a.quantidade, src.quantidade);
+      if (qtd < 1) continue;
+      acompRows.push({ pedido_item_id: row.id, codigo: a.item.codigo, nome: a.item.nome, quantidade: qtd });
+    }
+    const catalogo = adicionaisDoProduto(prod);
+    for (const extra of src.adicionais ?? []) {
+      const qtd = Math.max(0, Math.floor(Number(extra.quantidade) || 0));
+      if (qtd < 1) continue;
+      const cat = catalogo.find((c) => c.item.id === extra.adicional_id);
+      if (!cat) continue;
+      adicRows.push({
+        pedido_item_id: row.id,
+        codigo: cat.item.codigo,
+        nome: cat.item.nome,
+        quantidade: qtd,
+        valor_unitario: Number(cat.item.valor) || 0,
+      });
+    }
+  }
+  if (acompRows.length) {
+    const { error } = await (supabase as any).from('pedido_item_acompanha').insert(acompRows);
+    if (error) throw error;
+  }
+  if (adicRows.length) {
+    const { error } = await (supabase as any).from('pedido_item_adicional').insert(adicRows);
+    if (error) throw error;
+  }
+}
+
 export async function createPedidoOnline(
   payload: {
     cliente_nome: string;
@@ -1427,7 +1599,7 @@ export async function createPedidoOnline(
     troco_para?: number;
     observacoes?: string;
     cupom_codigo?: string;
-    itens: { produto_id: string; quantidade: number; valor_unitario: number; observacao?: string }[];
+    itens: { produto_id: string; quantidade: number; valor_unitario: number; observacao?: string; adicionais?: { adicional_id: string; quantidade: number }[] }[];
   },
   opts?: { allowed?: boolean; taxaEntrega?: number },
 ) {
@@ -1437,6 +1609,13 @@ export async function createPedidoOnline(
     if (!allowed) throw new Error(message ?? 'A lanchonete está fechada para pedidos online.');
   }
   const produtosPorId = await fetchProdutosParaPreco(payload.itens.map((i) => i.produto_id));
+  for (const i of payload.itens) {
+    const prod = produtosPorId.get(i.produto_id);
+    if (prod && prod.visivel_loja_online === false) {
+      const nome = (prod.nome?.trim() || prod.descricao || 'Produto').trim();
+      throw new Error(`${nome} não está disponível na loja online.`);
+    }
+  }
   assertPrecosItens(produtosPorId, payload.itens, 'online');
   await decrementarEstoque(payload.itens);
   const tipoEntrega = payload.tipo_entrega ?? 'entrega';
@@ -1449,7 +1628,15 @@ export async function createPedidoOnline(
     const { data: cupomData } = await supabase.from('cupons').select('*').ilike('codigo', codigoTrim).eq('ativo', true).maybeSingle();
     const cupom = cupomData as { valido_ate: string; usos_restantes: number; porcentagem: number; valor_maximo?: number | null } | null;
     if (cupom && new Date(cupom.valido_ate) >= new Date() && Number(cupom.usos_restantes) > 0) {
-      const subTotal = payload.itens.reduce((s, i) => s + i.quantidade * i.valor_unitario, 0);
+      const subTotal = payload.itens.reduce((s, i) => {
+        const prod = produtosPorId.get(i.produto_id);
+        const extras = adicionaisDoProduto(prod);
+        const extrasValor = (i.adicionais ?? []).reduce((se, a) => {
+          const cat = extras.find((c) => c.item.id === a.adicional_id);
+          return se + (cat ? Number(cat.item.valor) * Math.max(0, a.quantidade || 0) : 0);
+        }, 0);
+        return s + i.quantidade * i.valor_unitario + extrasValor;
+      }, 0);
       desconto = (subTotal * Number(cupom.porcentagem)) / 100;
       if (cupom.valor_maximo != null) desconto = Math.min(desconto, Number(cupom.valor_maximo));
     }
@@ -1472,7 +1659,16 @@ export async function createPedidoOnline(
   }).select().single();
   if (e1) throw e1;
   const ped = pedido as { id: string };
-  await (supabase as any).from('pedido_itens').insert(payload.itens.map((i) => ({ pedido_id: ped.id, produto_id: i.produto_id, quantidade: i.quantidade, valor_unitario: i.valor_unitario, observacao: i.observacao ?? null })));
+  const { data: insertedItens, error: eItens } = await (supabase as any)
+    .from('pedido_itens')
+    .insert(payload.itens.map((i) => ({ pedido_id: ped.id, produto_id: i.produto_id, quantidade: i.quantidade, valor_unitario: i.valor_unitario, observacao: i.observacao ?? null })))
+    .select('id, produto_id, quantidade');
+  if (eItens) throw eItens;
+  await persistirComplementosPedidoItens(
+    (insertedItens ?? []) as { id: string; produto_id: string; quantidade: number }[],
+    payload.itens,
+    produtosPorId,
+  );
   return pedido;
 }
 
@@ -1485,7 +1681,7 @@ export async function criarCheckoutInfinitePay(payload: {
   tipo_entrega?: 'entrega' | 'retirada';
   observacoes?: string;
   cupom_codigo?: string;
-  itens: { produto_id: string; quantidade: number; observacao?: string }[];
+  itens: { produto_id: string; quantidade: number; observacao?: string; adicionais?: { adicional_id: string; quantidade: number }[] }[];
 }): Promise<{ url: string; pedido_id: string }> {
   const { data, error } = await supabase.functions.invoke('checkout-infinitepay', {
     body: { ...payload, redirect_origin: window.location.origin },
@@ -1544,17 +1740,18 @@ export async function validarCupom(codigo: string): Promise<{ cupom: Database['p
   return { cupom };
 }
 
-export async function getTotalComanda(comandaId: string): Promise<{ itens: { descricao: string; codigo: string; quantidade: number; valor: number }[]; total: number }> {
+export async function getTotalComanda(comandaId: string): Promise<{ itens: { descricao: string; codigo: string; quantidade: number; valor: number; acompanha?: string }[]; total: number }> {
   const { data: pedidosData } = await supabase.from('pedidos').select('id').eq('comanda_id', comandaId).neq('status', 'cancelado');
   const pedidos = (pedidosData ?? []) as { id: string }[];
   if (!pedidos.length) return { itens: [], total: 0 };
-  const { data: itensData } = await supabase.from('pedido_itens').select('*, produtos(codigo, descricao, nome)').in('pedido_id', pedidos.map((p) => p.id));
+  const { data: itensData } = await supabase.from('pedido_itens').select('*, produtos(codigo, descricao, nome, produto_itens_acompanha(quantidade, itens_acompanha(nome, ativo))), pedido_item_acompanha(nome, quantidade)').in('pedido_id', pedidos.map((p) => p.id));
   const itens = (itensData ?? []) as any[];
-  const list: { descricao: string; codigo: string; quantidade: number; valor: number }[] = [];
+  const list: { descricao: string; codigo: string; quantidade: number; valor: number; acompanha?: string }[] = [];
   let total = 0;
   for (const i of itens) {
     const prod = i.produtos;
-    const linha = { descricao: (prod?.nome ?? prod?.descricao) ?? '', codigo: prod?.codigo ?? '', quantidade: i.quantidade, valor: i.quantidade * i.valor_unitario };
+    const acompanha = textoAcompanhaPedidoItem(i);
+    const linha = { descricao: (prod?.nome ?? prod?.descricao) ?? '', codigo: prod?.codigo ?? '', quantidade: i.quantidade, valor: i.quantidade * i.valor_unitario, ...(acompanha ? { acompanha } : {}) };
     list.push(linha);
     total += linha.valor;
   }

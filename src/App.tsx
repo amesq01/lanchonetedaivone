@@ -71,6 +71,7 @@ export default function App() {
           <Route path="cozinha" element={<AdminCozinha />} />
           <Route path="atendentes" element={<AdminAtendentes />} />
           <Route path="produtos" element={<AdminProdutos />} />
+          <Route path="complementos" element={<Navigate to="/admin/produtos" replace />} />
           <Route path="cupons" element={<AdminCupons />} />
           <Route path="taxa-entrega" element={<AdminTaxaEntrega />} />
           <Route path="relatorio-financeiro" element={<Navigate to="/admin/caixa" replace />} />

@@ -1,6 +1,11 @@
 import { adminClient, cors, extractCheckoutUrl, infinitepayCreds, json } from '../_shared/infinitepay.ts';
 
-type ItemIn = { produto_id: string; quantidade: number; observacao?: string };
+type ItemIn = {
+  produto_id: string;
+  quantidade: number;
+  observacao?: string;
+  adicionais?: { adicional_id: string; quantidade: number }[];
+};
 
 function precoOnline(p: {
   valor: number;
@@ -59,11 +64,21 @@ Deno.serve(async (req) => {
     if (tipo_entrega === 'entrega' && !cliente_endereco) return json({ error: 'Informe o endereço.' }, 400);
 
     const ids = [...new Set(itensIn.map((i) => i.produto_id))];
-    const { data: produtos, error: prodErr } = await admin.from('produtos').select('*').in('id', ids);
+    const { data: produtos, error: prodErr } = await admin.from('produtos').select(
+      '*, produto_itens_acompanha(quantidade, itens_acompanha(*)), produto_itens_adicional(quantidade, itens_adicional(*))',
+    ).in('id', ids);
     if (prodErr) throw prodErr;
     const byId = new Map((produtos ?? []).map((p: Record<string, unknown>) => [p.id as string, p]));
 
-    const itens: { produto_id: string; quantidade: number; valor_unitario: number; observacao?: string; nome: string }[] = [];
+    const itens: {
+      produto_id: string;
+      quantidade: number;
+      valor_unitario: number;
+      observacao?: string;
+      nome: string;
+      adicionais?: { adicional_id: string; quantidade: number }[];
+      extrasValor: number;
+    }[] = [];
     for (const i of itensIn) {
       const p = byId.get(i.produto_id);
       if (!p) return json({ error: 'Produto não encontrado.' }, 400);
@@ -72,8 +87,23 @@ Deno.serve(async (req) => {
       const min = Math.max(1, Math.floor(Number(p.quantidade_minima) || 1));
       const nome = String(p.nome || p.descricao || 'Produto').trim();
       if (qtd < min) return json({ error: `Pedido mínimo de ${min} unidades para ${nome}.` }, 400);
+      if (p.visivel_loja_online === false) {
+        return json({ error: `${nome} não está disponível na loja online.` }, 400);
+      }
       if (p.ativo === false || Number(p.quantidade ?? 0) < qtd) {
         return json({ error: `${nome} sem estoque suficiente.` }, 400);
+      }
+      const linksAdic = Array.isArray(p.produto_itens_adicional) ? p.produto_itens_adicional as {
+        quantidade: number;
+        itens_adicional: { id: string; nome: string; codigo: string; valor: number; ativo: boolean } | null;
+      }[] : [];
+      let extrasValor = 0;
+      for (const extra of i.adicionais ?? []) {
+        const qExtra = Math.max(0, Math.floor(Number(extra.quantidade) || 0));
+        if (qExtra < 1) continue;
+        const link = linksAdic.find((l) => l.itens_adicional?.id === extra.adicional_id && l.itens_adicional?.ativo !== false);
+        if (!link?.itens_adicional) continue;
+        extrasValor += Number(link.itens_adicional.valor) * qExtra;
       }
       itens.push({
         produto_id: i.produto_id,
@@ -81,12 +111,14 @@ Deno.serve(async (req) => {
         valor_unitario: precoOnline(p as { valor: number; em_promocao?: boolean; valor_promocional?: number }),
         observacao: i.observacao ? String(i.observacao) : undefined,
         nome,
+        adicionais: i.adicionais,
+        extrasValor,
       });
     }
 
     const { data: taxaRow } = await admin.from('config').select('value').eq('key', 'taxa_entrega').maybeSingle();
     const taxa = tipo_entrega === 'retirada' ? 0 : configNum((taxaRow as { value?: unknown } | null)?.value);
-    const subtotal = itens.reduce((s, i) => s + i.quantidade * i.valor_unitario, 0);
+    const subtotal = itens.reduce((s, i) => s + i.quantidade * i.valor_unitario + i.extrasValor, 0);
     let desconto = 0;
     if (cupom_codigo) {
       const { data: cupomData } = await admin.from('cupons').select('*').ilike('codigo', cupom_codigo).eq('ativo', true).maybeSingle();
@@ -134,7 +166,7 @@ Deno.serve(async (req) => {
     if (pedErr) throw pedErr;
     pedidoId = (pedido as { id: string }).id;
 
-    const { error: itensErr } = await admin.from('pedido_itens').insert(
+    const { data: insertedItens, error: itensErr } = await admin.from('pedido_itens').insert(
       itens.map((i) => ({
         pedido_id: pedidoId,
         produto_id: i.produto_id,
@@ -142,8 +174,52 @@ Deno.serve(async (req) => {
         valor_unitario: i.valor_unitario,
         observacao: i.observacao ?? null,
       })),
-    );
+    ).select('id, produto_id, quantidade');
     if (itensErr) throw itensErr;
+    const usedIds = new Set<string>();
+    const acompRows: Record<string, unknown>[] = [];
+    const adicRows: Record<string, unknown>[] = [];
+    for (const src of itens) {
+      const row = ((insertedItens ?? []) as { id: string; produto_id: string; quantidade: number }[])
+        .find((r) => r.produto_id === src.produto_id && r.quantidade === src.quantidade && !usedIds.has(r.id));
+      if (!row) continue;
+      usedIds.add(row.id);
+      const p = byId.get(src.produto_id);
+      const linksAcomp = Array.isArray(p?.produto_itens_acompanha) ? p.produto_itens_acompanha as {
+        quantidade: number;
+        itens_acompanha: { codigo: string; nome: string; ativo: boolean } | null;
+      }[] : [];
+      for (const link of linksAcomp) {
+        const item = link.itens_acompanha;
+        if (!item || item.ativo === false) continue;
+        const qtd = Math.max(1, Math.floor(Number(link.quantidade) || 1)) * src.quantidade;
+        acompRows.push({ pedido_item_id: row.id, codigo: item.codigo, nome: item.nome, quantidade: qtd });
+      }
+      const linksAdic = Array.isArray(p?.produto_itens_adicional) ? p.produto_itens_adicional as {
+        itens_adicional: { id: string; codigo: string; nome: string; valor: number; ativo: boolean } | null;
+      }[] : [];
+      for (const extra of src.adicionais ?? []) {
+        const qExtra = Math.max(0, Math.floor(Number(extra.quantidade) || 0));
+        if (qExtra < 1) continue;
+        const link = linksAdic.find((l) => l.itens_adicional?.id === extra.adicional_id && l.itens_adicional?.ativo !== false);
+        if (!link?.itens_adicional) continue;
+        adicRows.push({
+          pedido_item_id: row.id,
+          codigo: link.itens_adicional.codigo,
+          nome: link.itens_adicional.nome,
+          quantidade: qExtra,
+          valor_unitario: Number(link.itens_adicional.valor) || 0,
+        });
+      }
+    }
+    if (acompRows.length) {
+      const { error } = await admin.from('pedido_item_acompanha').insert(acompRows);
+      if (error) throw error;
+    }
+    if (adicRows.length) {
+      const { error } = await admin.from('pedido_item_adicional').insert(adicRows);
+      if (error) throw error;
+    }
 
     const { error: estErr } = await admin.rpc('decrementar_estoque_itens', { p_itens });
     if (estErr) throw new Error(estErr.message ?? 'Erro ao atualizar estoque.');

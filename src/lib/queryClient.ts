@@ -23,6 +23,8 @@ export const queryKeys = {
   cupons: ['cupons'] as const,
   configTaxaEntrega: ['config', 'taxa_entrega'] as const,
   insumos: ['insumos'] as const,
+  itensAcompanha: ['itens-acompanha'] as const,
+  itensAdicional: ['itens-adicional'] as const,
   fichaTecnica: (produtoId: string) => ['ficha-tecnica', produtoId] as const,
   relatorioCmv: (desde: string, ate: string) => ['relatorio-cmv', desde, ate] as const,
   caixaCategorias: ['caixa-categorias'] as const,
