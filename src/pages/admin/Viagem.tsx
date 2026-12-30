@@ -11,6 +11,7 @@ import { precoBase, precoVenda, emPromocaoPorOrigem, imagensProduto } from '../.
 import { formatarTelefone } from '../../lib/mascaraTelefone';
 import { mensagemQuantidadeMinima, quantidadeMinimaProduto } from '../../lib/produtoLoja';
 import { X } from 'lucide-react';
+import VincularEntregadorButton from '../../components/admin/VincularEntregadorButton';
 
 function haXmin(fromAt: string): string {
   const min = Math.floor((Date.now() - new Date(fromAt).getTime()) / 60_000);
@@ -732,11 +733,13 @@ export default function AdminViagem() {
                           <>
                             <button type="button" onClick={() => printPedido(p, 'Viagem')} className="rounded border border-stone-300 px-2 py-1 text-stone-600 hover:bg-stone-50 text-xs">Reimprimir pedido</button>
                             <button type="button" onClick={() => abrirEditarCliente(p)} className="rounded border border-stone-300 px-2 py-1 text-stone-700 hover:bg-stone-50 text-xs">Cliente</button>
+                            <VincularEntregadorButton pedido={p} />
                           </>
                         ) : prontoEncerrar ? (
                           <>
                             <button type="button" onClick={() => abrirEditarCliente(p)} className="rounded border border-stone-300 px-2 py-1 text-stone-700 hover:bg-stone-50 text-xs">Cliente</button>
                             <button type="button" onClick={() => handleAbrirImprimir(p)} className="rounded border border-stone-300 px-2 py-1 text-stone-600 hover:bg-stone-50 text-xs">Imprimir conta</button>
+                            <VincularEntregadorButton pedido={p} />
                             <button type="button" onClick={() => handleEncerrarPedido(p)} className="rounded border border-amber-400 bg-amber-100 px-2 py-1 text-amber-700 font-medium hover:bg-amber-200 text-xs">Encerrar pedido</button>
                           </>
                         ) : (

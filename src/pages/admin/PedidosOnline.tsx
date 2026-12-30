@@ -10,6 +10,7 @@ import { precoBase, precoVenda, emPromocaoPorOrigem, imagensProduto } from '../.
 import { queryKeys } from '../../lib/queryClient';
 import { useLojaConfig } from '../../contexts/LojaConfigContext';
 import { mensagemQuantidadeMinima, quantidadeMinimaProduto } from '../../lib/produtoLoja';
+import VincularEntregadorButton from '../../components/admin/VincularEntregadorButton';
 
 function haXTempo(iso: string | null | undefined): string {
   if (!iso) return '';
@@ -662,9 +663,11 @@ export default function AdminPedidosOnline() {
                         {isFinalizado && !jaEncerrado && (
                           <>
                             <button type="button" onClick={() => handleAbrirImprimirConta(p)} className="rounded border border-stone-300 px-2 py-1 text-stone-600 hover:bg-stone-50">Imprimir conta</button>
+                            <VincularEntregadorButton pedido={p} />
                             <button type="button" onClick={() => abrirEncerrar(p)} className="rounded border border-amber-400 bg-amber-100 px-2 py-1 text-amber-700 font-medium hover:bg-amber-200">Encerrar pedido</button>
                           </>
                         )}
+                        {jaEncerrado && <VincularEntregadorButton pedido={p} />}
                       </div>
                       {!jaEncerrado && (p.status === 'novo_pedido' || p.status === 'em_preparacao') && pedidoTemItemParaCozinha(p) && (
                         <span className="text-xs text-stone-500">Aguardando cozinha</span>

@@ -111,6 +111,8 @@ CREATE TABLE IF NOT EXISTS pedidos (
   infinitepay_slug TEXT,
   infinitepay_transaction_nsu TEXT,
   infinitepay_checkout_url TEXT,
+  entregador_id UUID,
+  entregador_nome TEXT,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -158,6 +160,20 @@ CREATE TABLE IF NOT EXISTS produto_insumos (
 CREATE INDEX IF NOT EXISTS idx_produto_insumos_insumo ON produto_insumos(insumo_id);
 
 -- Fluxo de caixa (saídas manuais; entradas = vendas por encerrado_em)
+CREATE TABLE IF NOT EXISTS entregadores (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  nome TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_entregadores_nome ON entregadores (nome);
+
+ALTER TABLE pedidos DROP CONSTRAINT IF EXISTS pedidos_entregador_id_fkey;
+ALTER TABLE pedidos ADD CONSTRAINT pedidos_entregador_id_fkey
+  FOREIGN KEY (entregador_id) REFERENCES entregadores(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_pedidos_entregador ON pedidos (entregador_id);
+
 CREATE TABLE IF NOT EXISTS caixa_categorias (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   nome TEXT NOT NULL UNIQUE,
@@ -203,6 +219,7 @@ ALTER TABLE pedidos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE pedido_itens ENABLE ROW LEVEL SECURITY;
 ALTER TABLE insumos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE produto_insumos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE entregadores ENABLE ROW LEVEL SECURITY;
 ALTER TABLE caixa_categorias ENABLE ROW LEVEL SECURITY;
 ALTER TABLE caixa_saidas ENABLE ROW LEVEL SECURITY;
 
@@ -226,6 +243,7 @@ CREATE POLICY "Pedido itens insert online" ON pedido_itens FOR INSERT WITH CHECK
 CREATE POLICY "Pedido itens select" ON pedido_itens FOR SELECT USING (EXISTS (SELECT 1 FROM pedidos p WHERE p.id = pedido_id AND p.origem = 'online'));
 CREATE POLICY "insumos staff full" ON insumos FOR ALL USING (public.get_my_profile_role() IS NOT NULL);
 CREATE POLICY "produto_insumos staff full" ON produto_insumos FOR ALL USING (public.get_my_profile_role() IS NOT NULL);
+CREATE POLICY "entregadores staff full" ON entregadores FOR ALL USING (public.get_my_profile_role() IS NOT NULL);
 CREATE POLICY "caixa_categorias staff full" ON caixa_categorias FOR ALL USING (public.get_my_profile_role() IS NOT NULL);
 CREATE POLICY "caixa_saidas staff full" ON caixa_saidas FOR ALL USING (public.get_my_profile_role() IS NOT NULL);
 

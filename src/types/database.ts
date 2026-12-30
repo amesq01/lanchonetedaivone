@@ -155,12 +155,16 @@ export interface Database {
           infinitepay_slug: string | null;
           infinitepay_transaction_nsu: string | null;
           infinitepay_checkout_url: string | null;
+          entregador_id: string | null;
+          entregador_nome: string | null;
           created_at: string;
           updated_at: string;
         };
-        Insert: Omit<Database['public']['Tables']['pedidos']['Row'], 'created_at' | 'updated_at'> & {
+        Insert: Omit<Database['public']['Tables']['pedidos']['Row'], 'created_at' | 'updated_at' | 'entregador_id' | 'entregador_nome'> & {
           created_at?: string;
           updated_at?: string;
+          entregador_id?: string | null;
+          entregador_nome?: string | null;
         };
         Update: Partial<Database['public']['Tables']['pedidos']['Insert']>;
       };
@@ -277,6 +281,20 @@ export interface Database {
         Insert: Database['public']['Tables']['produto_insumos']['Row'];
         Update: Partial<Database['public']['Tables']['produto_insumos']['Insert']>;
       };
+      entregadores: {
+        Row: {
+          id: string;
+          nome: string;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: Omit<Database['public']['Tables']['entregadores']['Row'], 'id' | 'created_at' | 'updated_at'> & {
+          id?: string;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: Partial<Database['public']['Tables']['entregadores']['Insert']>;
+      };
       caixa_categorias: {
         Row: {
           id: string;
@@ -359,6 +377,7 @@ export type ItemAdicional = Database['public']['Tables']['itens_adicional']['Row
 export type Cupom = Database['public']['Tables']['cupons']['Row'];
 export type Insumo = Database['public']['Tables']['insumos']['Row'];
 export type ProdutoInsumo = Database['public']['Tables']['produto_insumos']['Row'];
+export type Entregador = Database['public']['Tables']['entregadores']['Row'];
 export type CaixaCategoria = Database['public']['Tables']['caixa_categorias']['Row'];
 export type CaixaSaida = Database['public']['Tables']['caixa_saidas']['Row'];
 

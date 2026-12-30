@@ -188,7 +188,7 @@ export default function CozinhaKanban() {
             return <li key={i.id}>{texto}</li>;
           })}
         </ul>
-        <div className="mt-2 flex gap-2">
+        <div className="mt-2 flex flex-wrap gap-2">
           {p.status === 'novo_pedido' && (
             <>
               <button

@@ -22,6 +22,7 @@ export const queryKeys = {
   atendentes: ['atendentes'] as const,
   cupons: ['cupons'] as const,
   configTaxaEntrega: ['config', 'taxa_entrega'] as const,
+  entregadores: ['entregadores'] as const,
   insumos: ['insumos'] as const,
   itensAcompanha: ['itens-acompanha'] as const,
   itensAdicional: ['itens-adicional'] as const,

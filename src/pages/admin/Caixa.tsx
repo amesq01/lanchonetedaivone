@@ -35,6 +35,7 @@ import { RelatorioAccordion } from '../../components/admin/RelatorioAccordion';
 import RelatorioFinanceiroResultados, {
   gerarPdfRelatorioFinanceiro,
   type CompararFinanceiro,
+  type EntregaPorEntregador,
   type PedidoRelatorioFinanceiro,
 } from '../../components/admin/RelatorioFinanceiroResultados';
 import ProdutividadeResultados, {
@@ -54,6 +55,7 @@ type RelatoriosPeriodo = {
     pedidos: PedidoRelatorioFinanceiro[];
     totalGeral: number;
     totalPorFormaPagamento: Record<string, number>;
+    entregasPorEntregador: EntregaPorEntregador[];
     comparar: CompararFinanceiro;
   };
   produtividade: {
@@ -204,6 +206,7 @@ function FluxoTab() {
             pedidos: (finAtual.pedidos ?? []) as PedidoRelatorioFinanceiro[],
             totalGeral: finAtual.totalGeral,
             totalPorFormaPagamento: finAtual.totalPorFormaPagamento ?? {},
+            entregasPorEntregador: finAtual.entregasPorEntregador ?? [],
             comparar: {
               totalGeral: finAnterior.totalGeral,
               totalPedidos: (finAnterior.pedidos ?? []).length,
@@ -343,6 +346,7 @@ function FluxoTab() {
                     totalGeral: relatorios.financeiro.totalGeral,
                     totalPorFormaPagamento: relatorios.financeiro.totalPorFormaPagamento,
                     saidas: dados.saidas,
+                    entregasPorEntregador: relatorios.financeiro.entregasPorEntregador,
                   })
                 )}
               >
@@ -353,6 +357,7 @@ function FluxoTab() {
                   totalPorFormaPagamento={relatorios.financeiro.totalPorFormaPagamento}
                   compararDados={relatorios.financeiro.comparar}
                   saidas={dados.saidas}
+                  entregasPorEntregador={relatorios.financeiro.entregasPorEntregador}
                 />
               </RelatorioAccordion>
 

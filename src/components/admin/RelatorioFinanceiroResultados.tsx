@@ -1,6 +1,8 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { labelFormaPagamentoSaida } from '../../lib/api';
+import { labelFormaPagamentoSaida, type EntregaPorEntregador } from '../../lib/api';
+
+export type { EntregaPorEntregador };
 
 const TIMEZONE_BR = 'America/Sao_Paulo';
 const CATEGORIAS_DEDUCAO = ['GELO', 'ENTREGADORES'] as const;
@@ -9,6 +11,8 @@ export type PedidoRelatorioFinanceiro = {
   id: string;
   numero: string | number;
   origem: string;
+  tipo_entrega?: string | null;
+  entregador_nome?: string | null;
   encerrado_em: string | null;
   cliente_nome?: string | null;
   mesa?: string | null;
@@ -138,6 +142,26 @@ export function resumoPorFormaComDeducao(
     .sort((a, b) => b.vendas - a.vendas);
 }
 
+export function labelOrigemFinanceiro(p: {
+  origem?: string | null;
+  tipo_entrega?: string | null;
+  entregador_nome?: string | null;
+}): string {
+  const o = String(p.origem ?? '').trim() || '-';
+  let label = o;
+  if (o.toLowerCase() === 'online') {
+    const t = String(p.tipo_entrega ?? '').toLowerCase();
+    if (t === 'retirada') label = 'online — retirada';
+    else if (t === 'entrega') label = 'online — entrega';
+  }
+  const entregador = String(p.entregador_nome ?? '').trim();
+  const oLow = o.toLowerCase();
+  if (entregador && (oLow === 'online' || oLow === 'viagem')) {
+    label = `${label} — ${entregador}`;
+  }
+  return label;
+}
+
 function formatarDataBR(iso: string | null): string {
   if (!iso) return '-';
   return new Date(iso).toLocaleString('pt-BR', {
@@ -150,18 +174,39 @@ function formatarDataBR(iso: string | null): string {
   });
 }
 
+function blocoEntregasPdf(doc: jsPDF, y: number, entregas: EntregaPorEntregador[]): number {
+  if (!entregas.length) return y;
+  const totalEntregas = entregas.reduce((s, e) => s + e.total, 0);
+  doc.setFontSize(10);
+  doc.text('Entregas por entregador:', 14, y);
+  y += 5;
+  for (const e of entregas) {
+    doc.text(
+      `${e.nome}: ${e.quantidade} entrega${e.quantidade === 1 ? '' : 's'} · R$ ${e.total.toFixed(2)}`,
+      18,
+      y,
+    );
+    y += 4;
+  }
+  doc.text(`Total das entregas: R$ ${totalEntregas.toFixed(2)}`, 18, y);
+  y += 6;
+  return y;
+}
+
 export function gerarPdfRelatorioFinanceiro({
   tituloPeriodo,
   pedidos,
   totalGeral,
   totalPorFormaPagamento,
   saidas = [],
+  entregasPorEntregador = [],
 }: {
   tituloPeriodo: string;
   pedidos: PedidoRelatorioFinanceiro[];
   totalGeral: number;
   totalPorFormaPagamento: Record<string, number>;
   saidas?: SaidaRelatorioFinanceiro[];
+  entregasPorEntregador?: EntregaPorEntregador[];
 }) {
   const doc = new jsPDF();
   const titulo = `Relatório financeiro - ${tituloPeriodo}`;
@@ -178,7 +223,7 @@ export function gerarPdfRelatorioFinanceiro({
     body: pedidos.map((p) => [
       formatarDataBR(p.encerrado_em),
       String(p.numero),
-      p.origem,
+      labelOrigemFinanceiro(p),
       p.cliente_nome ?? '-',
       p.mesa ?? '-',
       p.atendente_nome ?? '-',
@@ -225,7 +270,9 @@ export function gerarPdfRelatorioFinanceiro({
         y += 5;
       }
     });
+    y += 2;
   }
+  blocoEntregasPdf(doc, y, entregasPorEntregador);
 
   doc.save(`relatorio-financeiro-${new Date().toISOString().slice(0, 10)}.pdf`);
 }
@@ -237,6 +284,7 @@ export default function RelatorioFinanceiroResultados({
   totalPorFormaPagamento,
   compararDados,
   saidas = [],
+  entregasPorEntregador = [],
 }: {
   tituloPeriodo: string;
   pedidos: PedidoRelatorioFinanceiro[];
@@ -244,6 +292,7 @@ export default function RelatorioFinanceiroResultados({
   totalPorFormaPagamento: Record<string, number>;
   compararDados: CompararFinanceiro;
   saidas?: SaidaRelatorioFinanceiro[];
+  entregasPorEntregador?: EntregaPorEntregador[];
 }) {
   const variacaoTotal =
     compararDados.totalGeral > 0 ? ((totalGeral - compararDados.totalGeral) / compararDados.totalGeral) * 100 : null;
@@ -359,7 +408,7 @@ export default function RelatorioFinanceiroResultados({
               <tr key={p.id} className="border-b border-stone-100">
                 <td className="px-4 py-2 text-sm">{formatarDataBR(p.encerrado_em)}</td>
                 <td className="px-4 py-2">{p.numero}</td>
-                <td className="px-4 py-2 text-sm">{p.origem}</td>
+                <td className="px-4 py-2 text-sm">{labelOrigemFinanceiro(p)}</td>
                 <td className="px-4 py-2 text-sm">{p.cliente_nome ?? '-'}</td>
                 <td className="px-4 py-2 text-sm">{p.mesa ?? '-'}</td>
                 <td className="px-4 py-2 text-sm">{p.atendente_nome ?? '-'}</td>
@@ -377,6 +426,29 @@ export default function RelatorioFinanceiroResultados({
           </tbody>
         </table>
       </div>
+      {entregasPorEntregador.length > 0 && (
+        <div className="mt-4 rounded-xl border border-stone-200 bg-stone-50 p-4">
+          <h3 className="mb-2 font-semibold text-stone-700">Entregas por entregador</h3>
+          <ul className="space-y-1 text-sm">
+            {entregasPorEntregador.map((e) => (
+              <li key={e.nome} className="flex justify-between gap-4">
+                <span className="text-stone-600">
+                  {e.nome}
+                  <span className="text-stone-400">
+                    {' '}
+                    · {e.quantidade} entrega{e.quantidade === 1 ? '' : 's'}
+                  </span>
+                </span>
+                <span className="font-medium text-stone-800">R$ {e.total.toFixed(2)}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-2 flex justify-between border-t border-stone-200 pt-2 text-sm font-semibold text-stone-800">
+            <span>Total das entregas</span>
+            <span>R$ {entregasPorEntregador.reduce((s, e) => s + e.total, 0).toFixed(2)}</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

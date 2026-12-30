@@ -1,6 +1,6 @@
 import { supabase } from './supabase';
 import type { Database } from '../types/database';
-import type { ItemAdicional, ItemAcompanha, OrigemPreco, ProdutoWithCategorias } from '../types/database';
+import type { Entregador, ItemAdicional, ItemAcompanha, OrigemPreco, ProdutoWithCategorias } from '../types/database';
 import { precoVenda } from '../types/database';
 import { acompanhamentosDoProduto, adicionaisDoProduto, linhaAcompanha, qtdAcompanhaTotal } from './complementos';
 
@@ -748,6 +748,59 @@ export async function saveItemAdicional(payload: { id?: string; nome: string; va
     return;
   }
   const { error } = await (supabase as any).from('itens_adicional').insert({ nome, valor, ativo: payload.ativo });
+  if (error) throw error;
+}
+
+export async function getEntregadores(): Promise<Entregador[]> {
+  const { data, error } = await supabase.from('entregadores').select('*').order('nome');
+  if (error) throw error;
+  return (data ?? []) as Entregador[];
+}
+
+export async function saveEntregador(payload: { id?: string; nome: string }) {
+  const nome = payload.nome.trim();
+  if (!nome) throw new Error('Informe o nome.');
+  const now = new Date().toISOString();
+  if (payload.id) {
+    const { error } = await (supabase as any).from('entregadores').update({ nome, updated_at: now }).eq('id', payload.id);
+    if (error) throw error;
+    return;
+  }
+  const { error } = await (supabase as any).from('entregadores').insert({ nome });
+  if (error) throw error;
+}
+
+export async function deleteEntregador(id: string) {
+  const { error } = await supabase.from('entregadores').delete().eq('id', id);
+  if (error) throw error;
+}
+
+/** Vincula (ou remove) o entregador de um pedido já finalizado na cozinha. */
+export async function setPedidoEntregador(pedidoId: string, entregadorId: string | null) {
+  if (!entregadorId) {
+    const { error } = await (supabase as any)
+      .from('pedidos')
+      .update({ entregador_id: null, entregador_nome: null, updated_at: new Date().toISOString() })
+      .eq('id', pedidoId);
+    if (error) throw error;
+    return;
+  }
+  const { data, error: selErr } = await supabase
+    .from('entregadores')
+    .select('id, nome')
+    .eq('id', entregadorId)
+    .maybeSingle();
+  if (selErr) throw selErr;
+  const row = data as { id: string; nome: string } | null;
+  if (!row) throw new Error('Entregador não encontrado.');
+  const { error } = await (supabase as any)
+    .from('pedidos')
+    .update({
+      entregador_id: row.id,
+      entregador_nome: row.nome,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', pedidoId);
   if (error) throw error;
 }
 
@@ -1758,21 +1811,83 @@ export async function getTotalComanda(comandaId: string): Promise<{ itens: { des
   return { itens: list, total };
 }
 
+const RELATORIO_PAGE = 1000;
+const RELATORIO_IN_CHUNK = 150;
+
+export type EntregaPorEntregador = {
+  nome: string;
+  quantidade: number;
+  total: number;
+};
+
+function somarEntregasPorEntregador(
+  linhas: { origem?: string | null; tipo_entrega?: string | null; entregador_nome?: string | null; taxa?: number }[],
+): EntregaPorEntregador[] {
+  const map = new Map<string, EntregaPorEntregador>();
+  for (const p of linhas) {
+    const nome = String(p.entregador_nome ?? '').trim();
+    if (!nome) continue;
+    const o = String(p.origem ?? '').toLowerCase();
+    const tipo = String(p.tipo_entrega ?? '').toLowerCase();
+    const ehEntrega = o === 'viagem' || (o === 'online' && tipo !== 'retirada');
+    if (!ehEntrega) continue;
+    const cur = map.get(nome) ?? { nome, quantidade: 0, total: 0 };
+    cur.quantidade += 1;
+    cur.total += Number(p.taxa ?? 0);
+    map.set(nome, cur);
+  }
+  return [...map.values()].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+}
+
+async function fetchAllPaged<T>(
+  queryPage: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+): Promise<T[]> {
+  const all: T[] = [];
+  let offset = 0;
+  while (true) {
+    const { data, error } = await queryPage(offset, offset + RELATORIO_PAGE - 1);
+    if (error) throw new Error(error.message);
+    const batch = data ?? [];
+    all.push(...batch);
+    if (batch.length < RELATORIO_PAGE) break;
+    offset += RELATORIO_PAGE;
+  }
+  return all;
+}
+
+async function fetchInIdChunks<T>(
+  ids: string[],
+  queryChunk: (chunk: string[]) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+): Promise<T[]> {
+  const all: T[] = [];
+  for (let i = 0; i < ids.length; i += RELATORIO_IN_CHUNK) {
+    const chunk = ids.slice(i, i + RELATORIO_IN_CHUNK);
+    const { data, error } = await queryChunk(chunk);
+    if (error) throw new Error(error.message);
+    all.push(...(data ?? []));
+  }
+  return all;
+}
+
 export async function getRelatorioFinanceiro(desde: string, ate: string) {
-  const { data } = await supabase
-    .from('pedidos')
-    .select(
-      'id, numero, origem, encerrado_em, created_at, cliente_nome, desconto, taxa_entrega, forma_pagamento, comanda_id, comandas(nome_cliente, mesa_id, atendente_id, mesas(numero, nome))'
-    )
-    .eq('status', 'finalizado')
-    .gte('encerrado_em', desde)
-    .lte('encerrado_em', ate)
-    .order('encerrado_em');
-  const pedidos = (data ?? []) as any[];
-  if (!pedidos.length) return { pedidos: [], totalGeral: 0 };
+  const pedidos = await fetchAllPaged<any>((from, to) =>
+    supabase
+      .from('pedidos')
+      .select(
+        'id, numero, origem, tipo_entrega, encerrado_em, created_at, cliente_nome, desconto, taxa_entrega, forma_pagamento, comanda_id, entregador_id, entregador_nome, comandas(nome_cliente, mesa_id, atendente_id, mesas(numero, nome))'
+      )
+      .eq('status', 'finalizado')
+      .gte('encerrado_em', desde)
+      .lte('encerrado_em', ate)
+      .order('encerrado_em', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
+  if (!pedidos.length) return { pedidos: [], totalGeral: 0, entregasPorEntregador: [] as EntregaPorEntregador[] };
   const ids = pedidos.map((p: any) => p.id);
-  const { data: itensData } = await supabase.from('pedido_itens').select('pedido_id, quantidade, valor_unitario').in('pedido_id', ids);
-  const itens = (itensData ?? []) as any[];
+  const itens = await fetchInIdChunks<any>(ids, (chunk) =>
+    supabase.from('pedido_itens').select('pedido_id, quantidade, valor_unitario').in('pedido_id', chunk),
+  );
   const totalPorPedido: Record<string, number> = {};
   for (const i of itens) {
     totalPorPedido[i.pedido_id] = (totalPorPedido[i.pedido_id] ?? 0) + i.quantidade * i.valor_unitario;
@@ -1837,18 +1952,30 @@ export async function getRelatorioFinanceiro(desde: string, ate: string) {
     const totalMesa = grupo.reduce((s, p) => s + p.total, 0);
     const primeiro = grupo[0];
     const comanda = (primeiro as any).comandas;
+    const origem = String(primeiro.origem ?? 'presencial');
+    const nomesEntregador = [
+      ...new Set(
+        grupo
+          .map((p) => String((p as any).entregador_nome ?? '').trim())
+          .filter(Boolean),
+      ),
+    ];
+    const taxaGrupo = grupo.reduce((s, p) => s + Number(p.taxa ?? 0), 0);
+    const origemEntrega = origem === 'viagem' || origem === 'online';
     aggregated.push({
       id: 'comanda-' + comandaId,
       comanda_id: comandaId,
       numero: numeros.join(', '),
-      origem: 'presencial',
+      origem,
+      tipo_entrega: (primeiro as any).tipo_entrega ?? null,
+      entregador_nome: nomesEntregador.join(', ') || null,
       encerrado_em: primeiro.encerrado_em,
       created_at: primeiro.created_at,
       cliente_nome: primeiro.cliente_nome ?? '-',
       forma_pagamento: primeiro.forma_pagamento ?? '-',
       mesa: mesaFromComanda(comanda),
       subtotal: subtotalMesa,
-      taxa: 0,
+      taxa: origemEntrega ? taxaGrupo : 0,
       desconto: descontoTotal,
       total: totalMesa,
       atendente_nome: (primeiro as any).atendente_nome ?? '-',
@@ -1867,14 +1994,18 @@ export async function getRelatorioFinanceiro(desde: string, ate: string) {
 
   const pedidoIdsOnline = online.map((p: any) => p.id);
   const pagamentosComanda = comandaIds.length
-    ? await supabase.from('pagamentos').select('comanda_id, valor, forma_pagamento, nome_quem_pagou').in('comanda_id', comandaIds)
-    : { data: [] };
+    ? await fetchInIdChunks<any>(comandaIds, (chunk) =>
+        supabase.from('pagamentos').select('comanda_id, valor, forma_pagamento, nome_quem_pagou').in('comanda_id', chunk),
+      )
+    : [];
   const pagamentosPedido = pedidoIdsOnline.length
-    ? await supabase.from('pagamentos').select('pedido_id, valor, forma_pagamento, nome_quem_pagou').in('pedido_id', pedidoIdsOnline)
-    : { data: [] };
+    ? await fetchInIdChunks<any>(pedidoIdsOnline, (chunk) =>
+        supabase.from('pagamentos').select('pedido_id, valor, forma_pagamento, nome_quem_pagou').in('pedido_id', chunk),
+      )
+    : [];
   const pagamentosByComanda: Record<string, { valor: number; forma_pagamento: string; nome_quem_pagou?: string | null }[]> = {};
   const pagamentosByPedido: Record<string, { valor: number; forma_pagamento: string; nome_quem_pagou?: string | null }[]> = {};
-  for (const row of (pagamentosComanda.data ?? []) as any[]) {
+  for (const row of pagamentosComanda) {
     if (!row.comanda_id) continue;
     if (!pagamentosByComanda[row.comanda_id]) pagamentosByComanda[row.comanda_id] = [];
     pagamentosByComanda[row.comanda_id].push({
@@ -1883,7 +2014,7 @@ export async function getRelatorioFinanceiro(desde: string, ate: string) {
       nome_quem_pagou: row.nome_quem_pagou ?? null,
     });
   }
-  for (const row of (pagamentosPedido.data ?? []) as any[]) {
+  for (const row of pagamentosPedido) {
     if (!row.pedido_id) continue;
     if (!pagamentosByPedido[row.pedido_id]) pagamentosByPedido[row.pedido_id] = [];
     pagamentosByPedido[row.pedido_id].push({
@@ -1955,7 +2086,12 @@ export async function getRelatorioFinanceiro(desde: string, ate: string) {
       }
     }
   }
-  return { pedidos: resultado, totalGeral, totalPorFormaPagamento };
+  return {
+    pedidos: resultado,
+    totalGeral,
+    totalPorFormaPagamento,
+    entregasPorEntregador: somarEntregasPorEntregador(linhas),
+  };
 }
 
 export type ProdutividadeProduto = {
@@ -1989,13 +2125,17 @@ export async function getProdutividade(desde: string, ate: string): Promise<{
   const { data: categoriasData } = await supabase.from('categorias').select('id, nome, ordem').order('ordem');
   const categorias = (categoriasData ?? []) as { id: string; nome: string; ordem: number }[];
 
-  const { data: pedidosData } = await supabase
-    .from('pedidos')
-    .select('id, origem')
-    .eq('status', 'finalizado')
-    .gte('encerrado_em', desde)
-    .lte('encerrado_em', ate);
-  const pedidos = (pedidosData ?? []) as { id: string; origem: string }[];
+  const pedidos = await fetchAllPaged<{ id: string; origem: string }>((from, to) =>
+    supabase
+      .from('pedidos')
+      .select('id, origem')
+      .eq('status', 'finalizado')
+      .gte('encerrado_em', desde)
+      .lte('encerrado_em', ate)
+      .order('encerrado_em', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
   const totalPedidos = pedidos.length;
   if (!pedidos.length) {
     return {
@@ -2006,11 +2146,9 @@ export async function getProdutividade(desde: string, ate: string): Promise<{
 
   const pedidoOrigem = new Map(pedidos.map((p) => [p.id, p.origem]));
   const pedidoIds = pedidos.map((p) => p.id);
-  const { data: itensData } = await supabase
-    .from('pedido_itens')
-    .select('pedido_id, produto_id, quantidade')
-    .in('pedido_id', pedidoIds);
-  const itens = (itensData ?? []) as { pedido_id: string; produto_id: string; quantidade: number }[];
+  const itens = await fetchInIdChunks<{ pedido_id: string; produto_id: string; quantidade: number }>(pedidoIds, (chunk) =>
+    supabase.from('pedido_itens').select('pedido_id, produto_id, quantidade').in('pedido_id', chunk),
+  );
 
   const qtdOnline: Record<string, number> = {};
   const qtdNaCasa: Record<string, number> = {};
@@ -2122,14 +2260,17 @@ export async function clearDescontoPedidoOnline(pedidoId: string) {
 }
 
 export async function getRelatorioCancelamentos(desde: string, ate: string) {
-  const { data } = await supabase
-    .from('pedidos')
-    .select('id, numero, origem, motivo_cancelamento, cancelado_por, cancelado_em, created_at, cliente_nome, comanda_id, comandas(atendente_id)')
-    .eq('status', 'cancelado')
-    .gte('cancelado_em', desde)
-    .lte('cancelado_em', ate)
-    .order('cancelado_em', { ascending: false });
-  const pedidos = (data ?? []) as any[];
+  const pedidos = await fetchAllPaged<any>((from, to) =>
+    supabase
+      .from('pedidos')
+      .select('id, numero, origem, motivo_cancelamento, cancelado_por, cancelado_em, created_at, cliente_nome, comanda_id, comandas(atendente_id)')
+      .eq('status', 'cancelado')
+      .gte('cancelado_em', desde)
+      .lte('cancelado_em', ate)
+      .order('cancelado_em', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, to),
+  );
   if (pedidos.length === 0) return { itens: [], total: 0 };
   const idsCancelado = [...new Set(pedidos.map((p) => p.cancelado_por).filter(Boolean))] as string[];
   const idsAtendente = [...new Set(pedidos.map((p: any) => {
